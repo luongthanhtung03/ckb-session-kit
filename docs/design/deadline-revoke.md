@@ -4,7 +4,9 @@ Status: **design, not built (17 Nov 2026).** The session lock holds funds and it
 deployed code is immutable, so this follows the path tokens and subscriptions
 took: design, review, code, adversarial review of the code. Nothing in
 `contracts/` changes until this document is reviewed. The self-review is in
-[deadline-revoke-review.md](deadline-revoke-review.md).
+[deadline-revoke-review.md](deadline-revoke-review.md). Revised the same day
+after an independent review; what it found and what changed is under "Review
+history" at the end.
 
 Proposed on CKBuilder-projects #51 (17 Nov 2026). Sources checked for this
 document: RFC 0017 (Transaction Since Precondition, `rfcs/0017-tx-valid-since`,
@@ -82,13 +84,20 @@ Facts from the node source that the rules below depend on:
 - **Timestamp values are seconds, header timestamps milliseconds.** The node
   multiplies a timestamp since by 1000 (`extract_metric`:
   `value.checked_mul(1000)`) and compares it with the median time in ms. A
-  deadline written in ms lands ~1000 times further away: never revocable. The
-  library converts `Date` to seconds; it refuses values above 2^35 (year ~3058).
+  deadline written in ms lands ~1000 times further away: never revocable. A
+  value above `u64::MAX / 1000` (still inside the 56-bit mask) makes
+  `checked_mul` return `None`, and the node refuses every such since as
+  `InvalidSince`: also never revocable. The library converts `Date` to seconds
+  and refuses values above 2^35 (year ~3058); the lock treats them as a
+  malformed deadline (see "Args").
 - **Median time.** The target for the timestamp metric is the median of the 37
   headers before the target block (`MEDIAN_TIME_BLOCK_COUNT = 37`), so it trails
   the tip by about 18 blocks. A header may not be more than 15 s ahead of a
   node's clock (`ALLOWED_FUTURE_BLOCKTIME = 15 * 1000`) and must be later than
   the median: miners cannot push the median meaningfully ahead of real time.
+  They can hold it back: a hash-power majority can keep each timestamp just
+  above the median, so the median lags real time without limit and a timestamp
+  deadline is delayed (never brought forward).
 - **Epoch fractions are compared as rationals.** For metric `01` the node checks
   `is_well_formed_increment` (`I < L`, or `I = L = 0`) and compares
   `E + I/L` as a fraction. The raw 56-bit value is not ordered by time; see the
@@ -116,9 +125,14 @@ All eight lengths are distinct; the old four keep their exact meaning.
 | last 8 | last 8 | **deadline (u64 LE, in `since` encoding)** |
 
 `deadline` is stored as the exact `since` the return transaction must carry:
-flags in the top byte, threshold in the low 56 bits. It must be absolute
-(bit 63 = 0), with a metric the lock accepts, reserved bits zero, and value
-non-zero.
+flags in the top byte, threshold in the low 56 bits. It is *well formed* when
+it is absolute (bit 63 = 0), has a metric the lock accepts (block number or
+timestamp), has reserved bits zero, has a non-zero value, and, for the
+timestamp metric, has a value of at most 2^35 seconds. The last check is cheap
+and keeps a deadline the node could never accept (ms written as seconds, or a
+value that overflows the node's `* 1000`) from looking live: it counts as
+malformed, so status reports say "return path disabled" instead of showing a
+deadline that will never arrive.
 
 A Script with 168-byte args is 221 bytes (53 + args), under the lock's 256-byte
 buffer. A session cell occupies 8 CKB more: 129 CKB (161 with a recipient), a
@@ -131,11 +145,22 @@ would move, and the length dispatch would be harder to review.
 **Must not brick owner mode.** `parse_args` runs before the owner-mode return
 and today fails with error 10 on an unknown length. It must check the deadline
 field's *length* only, never its content. A malformed deadline (relative flag,
-metric `11`, reserved bits, zero) disables the new path (error 11), and owner
+metric `11` or epoch, reserved bits, zero, timestamp above 2^35) disables the
+new path (error 11), and owner
 and session mode work as if no deadline were set. Otherwise one bad byte at
 opening would lock the funds for good.
 
 Changing the lock changes its `data2` code hash. See "Legacy deployments".
+
+**The other direction is not covered by this rule.** The new binary tolerates
+any deadline content, but every binary *without* the return path (the current
+`0xab41…`, the legacy `0x1cb7…` and older, and any self-deploy of today's
+code on mainnet) returns error 10 for 88/120/136/168-byte args before its
+owner-mode check (`main.rs:150-157`, called at `main.rs:284`). A cell created
+with a deadline length under such a binary can never be spent by anyone: the
+13 Oct incident again (`test/r2-network.test.ts:66-70`). The lock cannot
+prevent that; the library must, by never writing a deadline length for a
+binary it has not positively identified. See "Deadline-capable binaries".
 
 ### Mode selection
 
@@ -151,8 +176,10 @@ else                                             -> 11 NotAuthorized (unchanged)
 
 Owner mode keeps priority, so nothing on the new path can stop an owner sweep.
 Session mode is untouched: no rule of it reads the deadline, and every existing
-test passes byte for byte. Return mode can never run with the key present (R1
-refuses any foreign input, and the key cell is foreign).
+session-lock CKB-VM test passes unchanged. (The args fuzz model does change:
+it encodes "any length but 80/112/128/160 gives 10", which the new binary no
+longer does; see "Test plan".) Return mode can never run with the key present
+(R1 refuses any foreign input, and the key cell is foreign).
 
 ### Return mode rules
 
@@ -196,15 +223,21 @@ for `I`. Decode, check well-formedness, compare fractions.
 lock hash is `owner_lock_hash`, and:
 
 - plain session: no type script, empty data;
-- token session: either no type and empty data (only if the group holds no
-  tokens), or type hash `token_type_hash` with exactly 16 bytes of data whose
-  u128 LE amount is at least the group's token total.
+- token session: either no type and empty data (only if the group's token
+  total is 0, which includes token-typed cells holding amount 0: xUDT accepts
+  0 out against 0 in), or type hash `token_type_hash` with exactly 16 bytes of
+  data whose u128 LE amount is at least the group's token total.
 
 Otherwise error **23** (`ReturnBadOutput`). One output stops a keeper from
 splitting the owner's money into many minimum-size cells; untyped, empty-data
 stops it from attaching a type that could freeze the owner's cell (the reason
 error 18 exists). xUDT itself enforces outputs ≤ inputs per token, so "at least"
-means "exactly": no tokens can be burnt on this path.
+means "exactly": no tokens can be burnt on this path. That relies on xUDT's
+non-owner mode, which is the only one reachable here: xUDT owner mode needs
+an input under the issuer's lock, R1 bars it, and minting would only give the
+owner more. The lock does not require a *plain* xUDT; with an extension xUDT
+the extension may refuse a return that carries no witness for it. That costs
+liveness only (the owner can still sweep), see "Liveness".
 
 **R4. Group inputs carry no foreign type.** Plain session: no group input has a
 type (error **18**). Token session: none or `token_type_hash` (18), and a token
@@ -222,8 +255,14 @@ Proposed `REVOKE_FEE_CAP = 100_000` shannons (0.001 CKB), a constant in the
 code. A return with one input and one output is about 300 to 400 bytes
 serialized; with 20 inputs about 1.3 KB. At the default minimum fee rate of
 1,000 shannons/KB that is under 2,000 shannons, so the cap leaves 50x headroom
-for fee spikes while costing the owner at most 0.001 CKB per return. (Constant
-vs a field in args: an open decision.)
+for fee spikes. **In practice the owner pays the full cap:** whoever builds the
+return (any keeper, any miner) may set the fee to exactly `REVOKE_FEE_CAP`, so
+plan on 0.001 CKB per return transaction, not ~2,000 shannons. And it is per
+return transaction, not per session: a griefer can split a k-cell set into k
+returns and cost the owner k × cap (bounded by the cells under the lock; see
+T7). (Constant vs a field in args, and an optional size-based bound, are open
+decisions: the lock could read the transaction length and cap the fee at
+length × a rate constant, with `REVOKE_FEE_CAP` as the ceiling.)
 
 ### Error codes
 
@@ -299,18 +338,104 @@ fn return_mode(args: &Args, d: u64) -> Result<(), Error> {
 - An open session cannot gain a deadline in place (the args are the lock). To
   move, the owner closes and reopens; nothing is migrated automatically.
 - `openSession` refuses legacy deployments already, so after the deploy every
-  new session uses the new code, with or without a deadline.
+  new session uses the new code, with or without a deadline. That denylist is
+  *not* what protects deadline sessions; the allowlist below is.
 - No mainnet deployment exists; a mainnet caller deploys the new binary
   (`npm run check:lock-hash` pins it).
 - Deploying is an outward action: new testnet deploy only with Tung's OK.
+
+### Deadline-capable binaries (allowlist)
+
+Rule: **the library produces deadline-length args (88/120/136/168 bytes) only
+for a deployment whose code is, by data hash, on `DEADLINE_CAPABLE_BINARIES`.**
+Everything else gets no deadline, and a call that asks for one throws before
+anything is built or sent.
+
+```ts
+// src/lock.ts: blake2b-256 (ckb personalization) of each binary that has the
+// return path. Content-addressed, so the same values hold on every network.
+export const DEADLINE_CAPABLE_BINARIES: readonly ccc.Hex[] = [/* new binary's data hash */];
+
+// src/deployment.ts
+export async function assertDeadlineCapable(client, deployment): Promise<DeadlineCapable>;
+```
+
+`assertDeadlineCapable`:
+
+1. `hashType` must be `data1` or `data2`, so `codeHash` *is* the binary's data
+   hash; it must be on `DEADLINE_CAPABLE_BINARIES`.
+2. `checkCode` (already in `deployment.ts`) confirms the cell dep is live and
+   holds data hashing to `codeHash`, as it does today. This check runs
+   uncached for deadline builds (one RPC call per open is cheap next to the
+   cost of a frozen cell).
+3. `hashType: "type"` is **refused for deadline args in v1.** Under `type` the
+   code that runs is whatever cell carries that type script when the
+   transaction is verified. Re-reading the current code cell at build time and
+   hashing its data would catch a type-id deployment that holds an old binary
+   *today*, but not an upgrade between build and commit, nor one after the
+   cell exists: an upgrade to a pre-deadline binary freezes every deadline cell
+   for good. So re-verification narrows the window but cannot close it.
+   (Allowing `type` with an uncached re-read at every build is listed as an
+   open decision; the design does not recommend it.)
+4. Returns an opaque `DeadlineCapable` value (a branded object holding the
+   checked deployment).
+
+Where it is enforced:
+
+- `openSession` and `openSubscription` call `assertDeadlineCapable` whenever a
+  deadline is requested, for plain and token sessions and subscriptions alike,
+  and pass the result down to the args builder.
+- `sessionLockArgs` / `sessionLockScript` are synchronous and see no client,
+  so they cannot check anything. They accept `deadline` only together with a
+  `DeadlineCapable` for the same deployment, and throw on a bare `deadline`.
+  This closes the direct-caller hole (an app calling the exported builder and
+  funding the cell itself).
+- Paths that spend existing cells (`fundInSession`, `spendInSession`, closes,
+  charges) write change under the lock the cell already has and create no new
+  deadline args; they need no check.
+
+Why the existing guard in `deployment.ts:40-47` is not enough: it is a
+**denylist** of known testnet legacy code hashes, and it fails open. It passes:
+
+- any binary it does not list: a caller's own build of an earlier commit, a
+  fork, or a rebuild with different compiler output (a different data hash),
+  all of which return 10 on deadline lengths;
+- today's binary (`0xab41…`) until the day it is moved into
+  `TESTNET_LEGACY_DEPLOYMENTS`, and on mainnet, where a self-deploy of today's
+  binary has the same data hash but no entry was ever meant for it;
+- every `hash_type: "type"` deployment: `checkCode` compares the dep cell's
+  *type* hash, so the binary's content is never looked at, and a passing check
+  is cached for the life of the process (`verified` map), so an upgrade after
+  the first check goes unseen;
+- direct callers of `sessionLockArgs`, who never reach the guard at all.
+
+An allowlist fails closed: a binary nobody has vouched for gets no deadline.
+
+Tests (library, in the style of `test/r2-network.test.ts`, which records every
+transaction a mock client would send):
+
+- deadline + `TESTNET_DEPLOYMENT` of today (`0xab41…`) and each legacy entry:
+  `openSession`, token `openSession` and `openSubscription` throw and **nothing
+  is sent**;
+- deadline + a `data2` deployment with an unknown code hash whose dep is live
+  and holds matching code: throws, nothing sent;
+- deadline + a `type` deployment whose code cell holds the old binary, and one
+  holding the new binary: both throw in v1, nothing sent;
+- `sessionLockArgs({ deadline })` without a `DeadlineCapable`: throws;
+- the same calls without a deadline behave exactly as today (no new refusals
+  for 80/112/128/160 layouts).
 
 ## Library API sketch
 
 ```ts
 // Args
-sessionLockArgs({ ...params, deadline?: bigint })          // raw since encoding, appended
-absoluteTimestampSince(at: Date): bigint                   // seconds, metric 10; refuses ms-looking values
+sessionLockArgs({ ...params, deadline?: { since: bigint; capable: DeadlineCapable } })
+                                                           // raw since encoding, appended; throws on a
+                                                           // deadline without a DeadlineCapable
+decodeSessionArgs(args: ccc.BytesLike): SessionArgs | undefined  // all eight lengths, see below
+absoluteTimestampSince(at: Date): bigint                   // seconds, metric 10; refuses values > 2^35
 absoluteBlockSince(block: bigint): bigint                  // metric 00
+assertDeadlineCapable(client, deployment): Promise<DeadlineCapable>  // allowlist, see above
 
 // Opening
 openSession(owner, session, deployment, {
@@ -318,9 +443,10 @@ openSession(owner, session, deployment, {
   deadline?: "expiresAt" | { at: Date } | { block: bigint },
 })
 // "expiresAt" writes session.expiresAt (seconds) as a timestamp deadline.
-// Refuses a deadline in the past, a timestamp deadline before expiresAt,
-// a deadline with minInterval < 10 (T6), and any deadline when the
-// deployment predates the return path.
+// Refuses: a missing, invalid or zero expiresAt (never writes 0, which the
+// lock would read as "no return path"); a deadline in the past; a timestamp
+// deadline before expiresAt or above 2^35; a deadline with minInterval < 24
+// (T6); and any deadline unless assertDeadlineCapable passes.
 
 // Anyone, no signer: returns the session's cells to its owner.
 revokeExpired(client: ccc.Client, deployment, target: {
@@ -337,7 +463,11 @@ How `revokeExpired` builds the transaction:
 1. Collect live cells under `lock` (exact search). Keep untyped cells (plain
    session) or untyped plus token-typed with ≥ 16 data bytes (token session);
    skip planted cells of any other type. Cap the input count (as
-   `MAX_SUBSCRIPTION_CELLS` does) so the fee stays under the cap.
+   `MAX_SUBSCRIPTION_CELLS` does) so the fee stays under the cap. Split the
+   cells into returns as T6 says: cells that stay young for the key until the
+   return can commit go together in one return, sent first; every cell that is
+   already mature for the key, or will be within the window, gets a return of
+   its own, so a key spend of it kills only that return.
 2. Check the deadline against the chain first: the tip number + 1 for a block
    deadline, `get_blockchain_info.median_time` (ms) for a timestamp one. If not
    reached, return `notYet`, send nothing (the node would refuse it as
@@ -346,7 +476,11 @@ How `revokeExpired` builds the transaction:
    lock `ownerLock`, capacity `sum - fee`, plus the token type and amount for a
    token session. Cell deps: the session lock, plus xUDT for tokens. No
    witnesses needed beyond what the node requires.
-4. Fee from the fee rate, refused locally above `REVOKE_FEE_CAP`.
+4. Fee from the fee rate, refused locally above `REVOKE_FEE_CAP`. Check that
+   the owner cell fits: if the owner lock's occupied capacity is above
+   `sum - fee` (very large owner-lock args against a small cell), the return
+   is impossible by consensus; skip it and report that only the owner can
+   sweep.
 5. Send through the client; no signature anywhere.
 
 **The keeper needs the owner's lock script, not just its hash.** Args carry
@@ -359,14 +493,65 @@ same lock. If no preimage is found, the keeper skips the session.
 **Keeper example** (`examples/keeper.ts`, proposed):
 
 ```ts
-for (;;) {
+for await (const tip of newTips(client)) {      // follow each new block, do not poll on a timer
   for (const s of await findExpiredSessions(client, deployment, { ownerLock })) {
     const r = await revokeExpired(client, deployment, { lock: s.lock, ownerLock });
     if ("txHash" in r) log(`returned ${r.returned} shannons to owner in ${r.txHash}`);
   }
-  await sleep(60_000);
 }
 ```
+
+The keeper acts on every new tip, not every 60 s: a 60 s poll is 6-8 blocks of
+delay, which counts against the key's `min_interval` (T6). On each tip it also
+checks its pending returns: one replaced (RBF) or with a dead input is rebuilt
+at once from the live cells (`rebuildOnDeadInputs`), and the new return still
+leads with the cells that are young for the key.
+
+### Shared args decoder
+
+Today every reader of session-lock args checks the length itself, and each
+check knows only 80/112/128/160. Under the new binary these silently skip
+deadline sessions: on chain the owner can still sweep, but the kit offers no
+way to do it, which for a non-technical owner without a keeper is a freeze in
+practice. One decoder replaces all of them:
+
+```ts
+// src/lock.ts
+interface SessionArgs {
+  ownerLockHash: ccc.Hex; sessionLockHash: ccc.Hex; maxPerTx: bigint; minInterval: bigint;
+  token?: { typeHash: ccc.Hex; maxPerTx: bigint };
+  recipientLockHash?: ccc.Hex;
+  deadline?: { since: bigint; wellFormed: boolean };   // last 8 bytes when present
+}
+decodeSessionArgs(args): SessionArgs | undefined       // undefined for any other length
+```
+
+`wellFormed` mirrors the lock's `deadline_well_formed` exactly (same tests run
+both), so status can say "return path disabled" for a malformed deadline.
+
+Sites found by `grep -n "args.length" src/` and by searching for fixed
+`args.slice(…)` offsets (at 8157a64):
+
+| site | today | change |
+|---|---|---|
+| `onchain.ts:1674-1675` `sweepable` (used by `findOwnedSessionCells`, so by `recoverSessions` and the close paths) | false for any length but 80/112/128/160 | decode; plain layouts untyped only, token layouts as today; deadline lengths included |
+| `onchain.ts:1680` `sweepable` token type hash at 80..112 | fixed offset | from the decoder |
+| `onchain.ts:1579` doc comment of `findOwnedSessionCells` | names four lengths | name eight |
+| `onchain.ts:223-224` `ownOrigin` | slices 0..32 and 32..64 with no length check | from the decoder; undefined → not own |
+| `subscription.ts:910`, `:913` `verifySubscription` | refuses all but 160 / 112 | accept 168 / 120 as well; show the deadline as the end of access |
+| `subscription.ts:920-936` `verifySubscription` field slices | fixed offsets | from the decoder |
+| `subscription.ts:1029-1038` `paymentOf` (merchant payment check) | counts only 112 / 160 | count 120 / 168 too, or merchants refuse valid payments into deadline subscriptions |
+| `lock.ts:6-10` layout doc comment | four lengths | eight |
+| `test/fuzz/harness.ts:275-279` fuzz model's layout table | four lengths, else 10 | see "Test plan" |
+
+The other `args.length` hits in `src/` (`onchain.ts:695-724`, `:993-994`) read
+Omnilock, Nostr, secp256k1, multisig and xUDT args, not session-lock args.
+
+Tests: the decoder on all eight lengths and on 0, 79, 81, 87, 89, 119, 121,
+135, 137, 167, 169 (undefined); `recoverSessions` sweeps a cell of each new
+length, plain and token, with and without recipient; `findOwnedSessionCells`
+still drops malformed lengths; `verifySubscription` and `paymentOf` accept a
+120- and a 168-byte subscription and refuse a mismatched token or payout.
 
 Library changes around it:
 
@@ -374,13 +559,22 @@ Library changes around it:
   sweep's inputs dead; handle it with `rebuildOnDeadInputs` (the owner already
   has the funds) and still return the key cell.
 - `SESSION_LOCK_ERRORS` gains 21-24; `sessionLockErrorFrom` reads them.
+- `DEADLINE_CAPABLE_BINARIES` and `assertDeadlineCapable` (above), wired into
+  `openSession`, `openSubscription` and the args builders.
+- `decodeSessionArgs` (above) replaces every length check in the table.
 - Subscription history (`subscriptionStatus`, `chargeSubscription`) reads the
-  lock's transactions to find the last charge. A return is a spend of the cell
-  with no key input: it must be classified as "returned to the subscriber",
-  never as a charge.
-- Session status reports the on-chain deadline next to `expiresAt`, and the
+  lock's transactions to find the last charge. It already treats a spend with
+  no charger input as the subscriber's (`lastCharge` sets `ownerAfter`, as for
+  a cancel), which is the right meaning for a return; a return with more than
+  32 inputs is counted as a charge by `isCharge`, which is conservative. What
+  remains: label it "returned", and have `verifySubscription` report the
+  deadline as the end of access.
+- Session status reports the on-chain deadline next to `expiresAt`, or
+  "return path disabled" when the deadline is malformed. For a timestamp
+  deadline it says the return becomes possible once the chain's median time
+  passes D, typically a few minutes after D (about 18 blocks), not at D. The
   README's "Enforced where" table gets a row: "deadline: anyone may return the
-  funds to the owner after it, if someone does".
+  funds to the owner after it, if someone does", with the T6 exposure formula.
 
 ## Time source: block number, timestamp or epoch
 
@@ -408,8 +602,8 @@ not. The R2 epoch check above is the correct one if this is reversed.
 | T3 | anyone | since in ms metric confusion, or wrong metric | R2: metric must equal `D`'s; library writes seconds |
 | T4 | anyone | pay part of the session elsewhere | R1 + R3: only group inputs, one output, owner lock |
 | T5 | anyone | two sessions of one owner, one output claimed by both | R1 refuses foreign inputs, including other groups |
-| T6 | leaked key | keep spending after `D` until a return commits, outbidding the capped return fee | not prevented. With `min_interval`, after each key spend the change is too young for the key for `min_interval` blocks, and a return needs no aging, so the return lands: one extra spend at most per interval in the window (median lag + 2-10 blocks + keeper delay). **Without a rate limit the key can win every race** (its fee is limited by `max_per_tx`, the return's by the cap). A return proposed right after a key spend commits within 10 blocks, so `min_interval` ≥ 10 means the key cannot spend again before it lands; `openSession` refuses a deadline with `minInterval` < 10 |
-| T7 | keeper or miner | take a fee from the owner | R5: at most `REVOKE_FEE_CAP` per return; after a return the cells are gone, so once per session cell set |
+| T6 | leaked key | keep spending after `D` until a return commits: replace pending returns (RBF), veto batched returns, use the median lag | **not prevented, bounded.** Exposure per cell is `max_per_tx × (1 + ceil((L + K + 11) / min_interval))`; with the floor `min_interval ≥ 24` and a keeper that follows new tips, that is 3 × `max_per_tx` for a timestamp deadline and 2 × for a block deadline. Mechanics and the keeper strategy in "T6 in detail" below |
+| T7 | keeper or miner | take a fee from the owner | R5: at most `REVOKE_FEE_CAP` per return *transaction*, and in practice exactly the cap (the builder sets it). A griefer can split a k-cell set into k returns, k × cap; k is bounded by the cells under the lock (one per open, rule 16 stops the key splitting, planted cells bring ≥ 129 CKB each). Small and bounded |
 | T8 | anyone | give the owner's output a type that freezes it | R3: untyped (or exactly the token, 16 bytes) |
 | T9 | anyone | split the owner's money into many cells | R3: exactly one output |
 | T10 | anyone | burn a token session's tokens on the way back | R3: output amount ≥ group total; xUDT forbids more |
@@ -420,11 +614,102 @@ not. The R2 epoch check above is the correct one if this is reversed.
 | T15 | miner | push median time forward to return early | header ≤ node clock + 15 s and > median of 37: early by seconds at most |
 | T16 | anyone | flood the pool with premature returns | refused by the node as `Immature` before scripts run, at no cost to the owner |
 | T17 | no one runs a keeper | session never returned | the path is permission, not automation; owner sweep still works; document it |
+| T18 | miner majority | hold timestamps just above the median so a timestamp deadline arrives late; or decline to mine returns | not prevented, same class as censorship. Delays only, never brings `D` forward (T15). Block-number deadlines are delayed only by not mining at all. Owner sweep unaffected |
+| T19 | library or caller | create deadline-length args under a binary without the return path (error 10 before owner mode: frozen for good) | `DEADLINE_CAPABLE_BINARIES` allowlist; `type` deployments refused for deadlines; `sessionLockArgs` needs a `DeadlineCapable` |
 
 Who can call: anyone with a node connection. No signature is involved, so the
 transaction can be relayed or resubmitted by anyone, and anyone can replace it
 with one paying a higher fee, still at most the cap and still to the owner.
 Witnesses are not read by the lock and not part of the transaction hash.
+
+### T6 in detail: a leaked key against the return
+
+The first draft said that with `min_interval ≥ 10` the key cannot spend again
+before a return lands. That left out four things.
+
+- **RBF by the key.** A pending return can be replaced by any transaction that
+  spends one of its inputs and pays a bit more (the return's fee plus the
+  node's minimum RBF increment on the size, roughly 0.001 CKB by the
+  reviewer's estimate; to be measured on testnet). The key pays that out of
+  `max_per_tx`. The return's fee is capped, so the return can never outbid
+  back. Once the return is proposed, honest pools refuse the conflict; that is
+  pool policy, not consensus, so a key that reaches a miner directly can still
+  win until the return commits.
+- **One conflict kills a batched return.** A return of k cells (top-ups, up to
+  16 subscription cells, planted cells) dies if the key spends any one input
+  that is mature for it. The fee cap is per return; the key's veto is per input.
+- **Keeper latency.** Detection delay `K` plus proposal (next block at best)
+  plus commit (2 to 10 blocks after the proposal): up to `K + 11` blocks from
+  the moment a return is possible. A 60 s poll alone is 6-8 blocks.
+  (Unverified this session: the pool may admit a since-locked transaction
+  shortly before maturity, using the proposal window; that would only help the
+  return.)
+- **Median lag.** A timestamp return is valid only once the 37-block median
+  passes `D`: about `L = 18` blocks after real time does. For a block-number
+  deadline `L = 0`. During those blocks the key spends as usual. The user-facing
+  promise is therefore "returnable a few minutes after `D`", not "expires at
+  `D`" (see "Library changes", session status).
+
+How the key plays it: watch the pool; when a return appears, spend one of its
+inputs that is mature for the key with a higher fee; the return is evicted.
+After that spend, the key's change is young for `min_interval` blocks
+(relative since on every session input, rule 14), and a return needs no aging.
+
+What the keeper does about it:
+
+1. Follow new tips, not a timer, so `K` is about 1 block.
+2. Classify cells by age for the key: a cell committed at height `h` can be
+   spent by the key from `h + min_interval`. Cells that stay young until the
+   return can commit (`h + min_interval > tip + K + 11`) go into one return,
+   sent first: the key cannot contest any of them. Then every cell that is
+   mature for the key, or will be within that window, gets a return of its own,
+   so a veto costs the key a spend and kills only that cell's return.
+3. On every tip, rebuild any return that was replaced or has a dead input. The
+   key's spend left a young change cell; the rebuilt return takes it, and the
+   key cannot touch it for `min_interval` blocks.
+
+**Exposure per cell** (`L` median lag in blocks, 18 for timestamp and 0 for
+block deadlines; `K` keeper delay; 11 the worst honest proposal plus commit):
+
+```
+max_per_tx × (1 + ceil((L + K + 11) / min_interval))
+```
+
+The 1 is the spend the key can make at the moment the return becomes
+possible; the rest are the spends that fit while the return is waiting to
+become valid and to commit. In a token session the same holds for
+`max_per_tx_token`.
+
+**Floor: `openSession` refuses a deadline with `minInterval < 24`.** Reasoning:
+the race the keeper must win after one RBF is `K + 11` blocks; 24 = 2 × (11 + 1),
+twice that race with a 1-block keeper, so even a return that misses its first
+proposal (1 + 11 + 11 = 23 blocks), or a keeper on a 60 s poll (`K` ≈ 8,
+`K + 11` ≈ 19), still commits before the key's change matures. With `K = 1`
+that gives `1 + ceil(30 / 24)` = 3 × `max_per_tx` per cell for a timestamp
+deadline and `1 + ceil(12 / 24)` = 2 × for a block deadline, against 4 × and
+3 × at the old floor of 10. A higher floor buys little more (the `1 +` term stays) and costs
+apps a slower key; 24 blocks is a few minutes. This formula goes in the README
+next to the deadline row. A miner that delays proposing the return beyond the
+window (T18) can still give the key more rounds; each is still bounded by
+`max_per_tx`.
+
+Without a rate limit (`min_interval` 0) the key wins every race until the cell
+is empty, which is why the floor exists.
+
+### Liveness (not safety)
+
+Each of these can stop a return from happening; none of them can make one pay
+anyone but the owner, and in each the owner's sweep still works:
+
+- no keeper runs (T17), or the keeper lacks the owner lock's preimage;
+- a miner majority delays timestamps or declines returns (T18);
+- a malformed deadline (status shows "return path disabled");
+- an extension xUDT whose extension refuses a return without its witness;
+- an owner lock so large that the owner cell does not fit in `S - fee`
+  (the keeper checks first and skips);
+- a future fee market above `REVOKE_FEE_CAP`;
+- a planted typed cell, if a careless keeper includes it (R4 refuses the
+  whole return).
 
 ## Test plan
 
@@ -463,19 +748,39 @@ Refused, each with its code:
 - 11: legacy lengths with no owner and no key (unchanged); deadline with
   relative flag, metric 11, reserved bits, zero, or epoch metric;
 - 10: lengths 81, 89, 169;
-- regression: all existing tests pass against the new binary unchanged; a
-  malformed deadline never stops owner mode.
+- 11 also: timestamp deadline with value 2^35 + 1 (and 2^35 accepted);
+  `u64::MAX / 1000 + 1` in the timestamp metric;
+- regression: all existing session-lock tests pass against the new binary
+  unchanged; a malformed deadline never stops owner mode.
 
 Property tests: extend `test/property-groups.test.ts` with return-mode groups
 mixed with sessions and subscriptions, asserting from the transaction (not a
 model) that every accepted return group has only its own inputs, one owner
-output, and fee ≤ cap. A differential run of old and new binaries on legacy
-lengths must agree on every case.
+output, and fee ≤ cap.
+
+Fuzz model: the args fuzz model in `test/fuzz/harness.ts:275-279` maps
+80/112/128/160 to layouts and every other length to 10, and
+`test/property-fuzz.test.ts:137-138` draws random lengths (`r.int(0, 230)`)
+that will hit 88/120/136/168, where the new binary returns 11 or other codes.
+So the model changes: the layout table gains the four deadline lengths, the
+model gains return mode (R1-R5, codes 21-24) and `deadline_well_formed`, and
+`lengths` gains 87, 88, 89, 119, 120, 121, 135, 136, 137, 167, 168, 169. The
+"every rule reached" assertions add 21-24. The differential run of old and new
+binaries is restricted to legacy lengths (80/112/128/160 and non-layout
+lengths outside the new four), where they must agree on every case.
+
+Library tests: the allowlist tests under "Deadline-capable binaries", the
+decoder and recovery tests under "Shared args decoder", `openSession` refusing
+a missing or zero `expiresAt` and a `minInterval` of 23, and the keeper's
+classification (young cells batched, mature cells one per return) as a pure
+function of cell heights, `min_interval` and tip.
 
 Testnet (after review and Tung's OK to deploy): a timestamp return sent one
 minute early is refused by the node as `Immature`; the same transaction is
 accepted once `median_time ≥ D`; a block return likewise; a return racing an
-owner close; a return racing a key spend.
+owner close; a return racing a key spend, including the key replacing a
+pending return by RBF (measure the increment it has to pay) and the keeper's
+rebuild on the next tip.
 
 ## Cycle cost: how to estimate
 
@@ -494,7 +799,9 @@ as a session spend's 15,651 cycles. Measure, do not guess:
 ## Open decisions
 
 1. Fee cap: constant 0.001 CKB in code, or a per-session field in args (8 more
-   bytes, owner chooses)?
+   bytes, owner chooses)? Optionally also bound it by transaction size
+   (length × rate, cap as ceiling), since in practice the builder takes the
+   full cap.
 2. Epoch metric: refuse (proposed) or accept with the fraction check?
 3. Batching: v1 is one session per return transaction (R1). Batching many
    sessions needs an input-to-output pairing rule; worth it later?
@@ -502,14 +809,50 @@ as a session spend's 15,651 cycles. Measure, do not guess:
    release), or on by default from `expiresAt`?
 5. Subscriptions: offer a deadline in `openSubscription`?
 6. Who runs a keeper for the demo: the app's server, or only an example?
-7. Deadline with a short or no rate limit: refuse below `minInterval` 10 in
-   `openSession` (proposed, T6), or allow with a warning?
+7. Deadline with a short or no rate limit: refuse below `minInterval` 24 in
+   `openSession` (proposed, T6 in detail), or a different floor?
+8. `hash_type: "type"` deployments: refuse deadlines (proposed for v1), or
+   allow with an uncached re-read of the current code cell at every build
+   (narrows but does not close the upgrade window)?
 
 ## Plan
 
-1. Review this document (self-review done; community or mentor pass next).
+1. Review this document (self-review and an independent review done;
+   community or mentor pass next).
 2. Settle the open decisions with Tung.
 3. Implement behind the new lengths; every row of the threat table gets a
-   CKB-VM test; the existing suite passes unchanged.
+   CKB-VM or library test; the existing session-lock suite passes unchanged,
+   the fuzz model is updated as above. The allowlist and the shared decoder
+   land in the same change as the lock, not after.
 4. Adversarial review of the code; with Tung's OK, deploy as a new code hash and
    run the testnet checks above.
+
+## Review history
+
+- **17 Nov 2026, self-review** by the author:
+  [deadline-revoke-review.md](deadline-revoke-review.md). Four points adopted
+  before the first commit (R1, epoch refused, length-only parse, minimum rate
+  limit).
+- **17 Nov 2026, independent adversarial review** (separate pass, not the
+  author; notes kept privately). It checked the design against the lock source,
+  the library (`onchain.ts`, `subscription.ts`, `deployment.ts`, `lock.ts`),
+  the tests and the CKB node's transaction verifier. Verdict: no on-chain way
+  to steal, redirect or burn tokens or to return early while R1-R5 hold; the
+  real risks are migration and the library. Go ahead to code once findings 1-3
+  are in the plan. Every file:line it cited was re-checked against the code at
+  8157a64; two citations were off by a file (the fuzz length model lives in
+  `test/fuzz/harness.ts`, the subscription parse is `verifySubscription`, the
+  payment check `paymentOf`), the findings themselves held.
+
+| # | Finding | Severity | Status |
+|---|---|---|---|
+| 1 | Deadline-length args under a binary without the return path freeze funds (error 10 before owner mode); the `deployment.ts` denylist misses mainnet self-deploys, unknown builds, `type` deployments and direct `sessionLockArgs` callers | high | resolved in design: "Deadline-capable binaries", T19 |
+| 2 | Library length gates skip the new lengths (`sweepable`, `verifySubscription`, `paymentOf`): no recovery button, merchants refuse valid payments | medium-high | resolved in design: "Shared args decoder" |
+| 3 | T6/A9 too optimistic: RBF by the key, per-input veto on batched returns, keeper latency, median lag | medium | resolved in design: "T6 in detail", floor raised to 24, exposure formula; testnet RBF measurement still to do |
+| 4 | Owner pays the full cap in practice, per return transaction; griefer can split | low | resolved in design: R5 text, T7; size-based bound left as open decision 1 |
+| 5 | A deadline the lock accepts can be unreachable (timestamp > `u64::MAX/1000`, ms values); zero `expiresAt` | low | resolved in design: lock refuses timestamp > 2^35, "return path disabled" status, `openSession` refuses missing/zero `expiresAt` |
+| 6 | Miner majority can delay timestamp deadlines | low | resolved in design: node facts, T18 |
+| 7 | "Existing suite passes byte for byte" not true for the args fuzz model | low | resolved in design: wording fixed, "Fuzz model" in the test plan |
+| 8 | Subscription history mostly right already; label returns, show deadline as end of access | info | resolved in design: "Library changes" |
+| 9 | R3 "no tokens" should mean total 0; extension xUDT and xUDT owner mode | info | resolved in design: R3 text, "Liveness" |
+| 10 | Owner output may not fit for very large owner locks | info | resolved in design: `revokeExpired` step 4, "Liveness" |

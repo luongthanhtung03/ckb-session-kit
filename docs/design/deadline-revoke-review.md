@@ -13,12 +13,16 @@ so it is a first pass, not an independent one. No code exists yet, so nothing
 here was run in CKB-VM. The code review after implementation must redo these
 cases as transactions.
 
+An independent review followed on the same day; its findings and how the design
+answers them are in the design's "Review history". A9 below is revised after it.
+
 ## Verdict
 
 No attack found that pays anyone but the owner or returns funds before the
 deadline, once the design's rules hold as written. Four points changed the
 draft before it was committed (marked *adopted*). One limit is real and stays:
-the return does not beat a leaked key that has no rate limit (A9).
+the return does not beat a leaked key that has no rate limit, and even with one
+the key gets a bounded number of extra spends per cell (A9, revised).
 
 ## Attacks considered
 
@@ -32,9 +36,9 @@ the return does not beat a leaked key that has no rate limit (A9).
 | A6 | **Malformed deadline bricks owner mode.** If `parse_args` validated deadline flags, a bad deadline would fail with 10 before the owner-mode return, freezing the funds. | Real if implemented naively. *Adopted:* length-only parse; a bad deadline only disables return mode (11). Test: bad deadline, owner sweep accepted. |
 | A7 | **Typed owner output.** Return into an owner cell typed by a script the attacker controls, later refusing the owner's spend. | Closed by R3 (untyped, or exactly the token type with 16 bytes). |
 | A8 | **Token burn.** xUDT allows outputs below inputs; a keeper returns the CKB and burns the tokens. | Closed by R3 (amount ≥ group total). With xUDT's ≤, amounts are equal. |
-| A9 | **Leaked key races the return.** After D the key still has session mode. It can spend `max_per_tx` and outbid the return (its fee is bounded by `max_per_tx`, the return's by the 0.001 CKB cap). | Not closable by a lock (no upper time bound exists). With `min_interval` ≥ the commit window, the change is too young for the key while a return lands, so the loss is about one spend per interval in the window. Without a rate limit the key wins every race until the cell is empty. *Adopted:* `openSession` refuses a deadline with `minInterval` < 10 (open decision 7). Residual: a miner that delays proposing the return past 10 blocks lets the key spend again; each round still bounded by `max_per_tx`. |
+| A9 | **Leaked key races the return.** After D the key still has session mode. It can spend `max_per_tx`, replace a pending return by RBF (the return's fee is capped, so it cannot outbid back), veto a batched return by spending any one of its inputs that is mature for it, and use the ~18-block median lag of a timestamp deadline. | Not closable by a lock (no upper time bound exists). *Revised after the independent review:* the first version of this row claimed `min_interval` >= 10 stops the key spending again before a return lands; that ignored RBF, per-input vetoes, keeper latency and median lag. Now: bounded per cell by `max_per_tx x (1 + ceil((L + K + 11) / min_interval))`; `openSession` refuses a deadline with `minInterval` < 24 (3x `max_per_tx` per cell for timestamp, 2x for block, with a keeper following tips); the keeper returns cells young for the key first in one return and every contestable cell in its own return, and rebuilds on every tip. Without a rate limit the key wins every race. Details in the design, "T6 in detail". |
 | A10 | **Fee drain by repetition.** Return each cell in its own transaction to collect k × cap. | Bounded: k is the number of cells under the lock. `openSession` makes one; the key cannot split (rule 16); others are planted by strangers with their own capacity (≥ 129 CKB each, far above the cap), so the owner gains net. |
-| A11 | **Fee drain by one return.** Set the fee to the cap every time. | Accepted, bounded: at most 0.001 CKB per return, goes to the miner. |
+| A11 | **Fee drain by one return.** Set the fee to the cap every time. | Accepted, bounded: at most 0.001 CKB per return transaction, goes to the miner. In practice every return pays the full cap, since its builder chooses the fee; together with A10 the owner can pay k x cap for k cells. |
 | A12 | **Splitting the owner's money** into many 61 CKB cells to annoy the owner. | Closed by R3, exactly one output. |
 | A13 | **Front-running the owner's close.** A return lands first; the owner's sweep has dead inputs. | Owner gets the session funds either way (minus ≤ cap). The key cell is not touched by a return; the library rebuilds the close for the key cell only. |
 | A14 | **Returning a session the owner still wants.** | Intended meaning of D. Not griefing: before D consensus refuses the return. Extending means close and reopen before D. |
