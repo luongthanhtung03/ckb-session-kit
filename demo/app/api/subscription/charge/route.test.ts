@@ -44,8 +44,9 @@ describe("POST /api/subscription/charge", () => {
   });
 
   // Mentor review, 2 Nov: every payout cell taken by payments in the pool; nothing was sent.
-  it("answers 503 with retry when every payout cell is busy", async () => {
-    expect(await status(new SessionBalanceError("any wording", "payout-busy"))).toEqual({
+  // Review, 1 Dec (RR-M1): every charger fee cell taken by other charges in the pool is the same: nothing was sent.
+  it.each(["payout-busy", "fee-busy"] as const)("answers 503 with retry when %s (cells spent in the pool)", async (reason) => {
+    expect(await status(new SessionBalanceError("any wording", reason))).toEqual({
       status: 503,
       body: { error: "could not charge right now", retry: true },
     });
