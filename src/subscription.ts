@@ -38,8 +38,9 @@ import { confirmationFault, minConfirmationsFrom, type ConfirmationFault } from 
  * roles moved. The subscriber is the owner; the creator's charger key is the
  * session key; `max_per_tx` is the price, `min_interval` the period, and the
  * recipient the creator's payout address. So the network lets the charger take
- * at most the price, at most once per period, only to the payout address, and
- * the subscriber can sweep everything back alone at any time.
+ * at most the price, at most once per period per cell (the library keeps one),
+ * only to the payout address, and the subscriber can sweep everything back alone
+ * at any time.
  *
  * - `openSubscription` — the subscriber funds one cell. One signature.
  * - `chargeSubscription` — the creator's charger key takes the price, paying the
@@ -750,6 +751,11 @@ const feeBusy = () =>
  * In a token subscription the tokens come back as one token cell (`refundedTokens`).
  * Subscriptions are also found and swept by `recoverSessions`, since their args
  * begin with the subscriber's lock hash like any session's.
+ *
+ * Returns once the node takes the sweep, not once it commits: a charge spending
+ * the same cell can still replace it (a higher fee, on a replace-by-fee node) or
+ * be mined first. To confirm, wait for the commit and call again: `nothingFound`
+ * means nothing is left to charge (review, 1 Dec, L3).
  */
 export async function cancelSubscription(
   subscriber: ccc.Signer,
@@ -1150,6 +1156,12 @@ export interface SubscriptionStatus {
  * Each must have been created by a payment, so a cell re-created by the
  * subscriber to reset its age counts for nothing. Cancelling ends access at once.
  * A token subscription (`sub.token`) counts payments in its token, as `verifySubscription` does.
+ *
+ * Limit (review, 1 Dec, L2): after the opening is checked, every paying cell
+ * under the lock counts, with no link back to that opening. A subscriber who
+ * cancels and opens again with the same terms under another account is active
+ * under both proofs. Grant by the subscriber lock (or derive the account from
+ * it), or keep a database where the first account claimed for a lock wins.
  *
  * Throws a `SessionPolicyError` of reason "too-many-cells" when over
  * `MAX_SUBSCRIPTION_CELLS` cells (or recent transactions) sit under the lock:

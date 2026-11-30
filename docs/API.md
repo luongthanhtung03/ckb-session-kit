@@ -601,7 +601,8 @@ The same session lock with the roles moved (docs/design/subscriptions.md): the
 subscriber is the owner, the creator's charger key is the session key, the price
 is `max_per_tx`, the period is `min_interval`, the payout address is the
 recipient. The network lets the charger take at most the price, at most once per
-period, only to the payout address; the subscriber can take everything back
+period per cell (the library keeps one cell per subscription: an opening refuses
+a duplicate, and a charge merges every mature cell), only to the payout address; the subscriber can take everything back
 alone at any time. No change to the deployed lock.
 
 A **token subscription** is paid in a plain xUDT token instead (`token` set on the
@@ -680,7 +681,18 @@ Owner-mode sweep of everything left; no creator involved, no wait. Tokens come
 back as one token cell (`refundedTokens`, token subscriptions only). Look-alikes
 of the token planted under the lock (see `clearPlantedCells`) go back too, in
 their own token cells.
-`recoverSessions` also finds and sweeps subscriptions. A signer that is not the
+`recoverSessions` also finds and sweeps subscriptions.
+
+It returns once the node takes the sweep into its pool, not once it commits. A
+charge spending the same cell can still win: one sent with a higher fee replaces
+the cancel on a node with replace-by-fee, or a miner includes the charge first.
+Its change then stays under the lock and the charger can go on charging. To tell
+the subscriber "cancelled" with certainty, wait for the commit (for example
+`await client.waitTransaction(txHash, 0, 120_000)`; it throws on a timeout,
+which is also what a replaced cancel looks like) and call `cancelSubscription`
+again: `nothingFound` confirms nothing is left; a new `txHash` means a charge won
+the race, and that new sweep takes what it left (wait and check once more). A
+signer that is not the
 subscriber is refused (`SessionPolicyError` `"wrong-signer"`), and like every
 owner sweep it needs one plain cell under the subscriber's lock
 (`SessionBalanceError` `"no-owner-cell"`); both are thrown before anything is
@@ -747,6 +759,26 @@ answer it as a conflict (the demo uses 409), not as unpaid. The subscriber clear
 it with `clearPlantedCells`. A subscriber's spend after the last charge (a
 cancel) ends the period of a charge that took the whole balance; a
 `clearPlantedCells` cleanup, marked with `CLEAR_PLANTED_MEMO`, does not.
+
+**Limit: one subscriber lock is one entitlement, whatever the account.** After
+checking the opening, the status counts every paying cell under the
+subscription's lock, with no link back to that opening. A subscriber who opens
+with account A, cancels (the budget comes back; the cost is one price) and opens
+again with the same terms under account B gets `active` for both proofs once B
+is charged; repeated, n accounts ride on one ongoing price. Tying each charge to
+the presented opening would mean walking every charge back to it (one lookup
+per period since the opening, unbounded for a long subscription), and would
+still not separate two cells opened side by side outside the library, which a
+charge merges and so pays for both. So, without a database:
+
+- grant by the subscription, not by the account: key what you give (the paid
+  content, a seat, a quota) by `subscription.subscriberLockHash` and treat the
+  account as a label; or derive the account from the lock (for example require
+  `account` to be the subscriber's address), so each lock has one account;
+- if accounts must be separate entitlements, keep a database: check the account
+  once with `verifySubscription` at registration, store subscriber lock hash to
+  account (first claim wins), refuse a second account for the same lock, and
+  then use `subscriptionStatus` for the paid period only.
 
 ### `findSubscriptionCells(client, deployment, subscription) → { lock, cells, balance, tokenBalance, nextChargeIn }`
 `nextChargeIn` is the number of blocks until a cell is a full period old and the

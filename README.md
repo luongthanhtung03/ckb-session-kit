@@ -430,8 +430,8 @@ testnet, against CrowdCell's live scripts, on a campaign of its own. Run on 3 No
 
 The same lock with the roles moved: the subscriber owns the cell, the creator's
 server holds the session key. The network lets the creator charge at most the
-price, at most once per period, and only to the creator's address, while the
-subscriber is offline; the subscriber cancels alone at any time. **No change to
+price, at most once per period per cell (the library keeps one cell per
+subscription), and only to the creator's address, while the subscriber is offline; the subscriber cancels alone at any time. **No change to
 the deployed lock**: the price is `max_per_tx`, the period is `min_interval`,
 the payout address is the recipient.
 
@@ -444,9 +444,15 @@ const { subscription } = await openSubscription(wallet, TESTNET_DEPLOYMENT, {
 await chargeSubscription(chargerKey, TESTNET_DEPLOYMENT, subscription, { payTo, topUp: true });
 // creator's server, on every request, with no database
 const r = await subscriptionStatus(client, TESTNET_DEPLOYMENT, subscription, { openTx, account });
-// subscriber, any time
+// subscriber, any time; returns once the node takes it: wait for the commit, then call
+// again, and `nothingFound` confirms nothing is left to charge
 await cancelSubscription(wallet, TESTNET_DEPLOYMENT, subscription);
 ```
+
+Without a database, `subscriptionStatus` grants by subscription, not by account: a
+subscriber who cancels and opens again with the same terms can present every
+account they ever opened with (one lock, one ongoing price). Key what you grant by
+the subscriber's lock, or keep a database (see docs/API.md, `subscriptionStatus`).
 
 The design was attacked on paper before any code
 ([`docs/design/subscriptions.md`](docs/design/subscriptions.md)). The

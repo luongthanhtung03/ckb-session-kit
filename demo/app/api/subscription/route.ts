@@ -14,6 +14,14 @@ const deployment = deploymentJson as SessionLockDeployment;
  * says the rest. Bad shape 400; not a paid-up subscription 402; more cells under
  * the subscription's lock than the library reads (MAX_SUBSCRIPTION_CELLS, security
  * audit 30 Oct) 409, which the subscriber clears by cancelling; chain unreachable 503.
+ *
+ * What it grants is keyed by the subscription (the subscriber's lock), not the
+ * account: the notes are the same for every member. That matters without a
+ * database: a subscriber who cancels and opens again with the same terms can
+ * present each account it ever opened with, all riding on one ongoing price
+ * (docs/API.md, subscriptionStatus, "Limit"). An app that gives each account its
+ * own entitlement keys it by the subscriber lock, or keeps a database where the
+ * first account claimed for a lock wins.
  */
 export async function POST(request: Request) {
   let subscriber: unknown, openTx: unknown, account: unknown, asset: unknown;

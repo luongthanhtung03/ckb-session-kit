@@ -285,7 +285,7 @@ fixes are in the library; the lock is unchanged.
 | M5 Old lock code lacks errors 16-18; in the token layout bytes 80..112 are the token | Open refuses legacy deployments; the verifier pins the current code hash and 112 bytes |
 | L1 With a price of 153 CKB or more, the lock lets the cell's last 153 be charged too | Documented. The library only takes a whole balance of exactly one price, never a partial last charge; anything smaller comes back on cancel (1 Dec) |
 | L2 The charger can write data into the change cell, hiding it from the cell collector | Subscription cells are collected with or without data |
-| L3 Races: charge against cancel, the shared fee cell, the shared payout cell | Inherent; a lost race is a retry |
+| L3 Races: charge against cancel, the shared fee cell, the shared payout cell | Inherent; a lost race is a retry. A cancel is only final once committed: confirm it by calling `cancelSubscription` again (`nothingFound`) after the commit (1 Dec). Fee and payout cells are picked against the node's pool (2 Nov, 1 Dec) |
 | L4 The price must fit the payout lock's minimum cell | Checked before signing |
 
 ## Code review, 26 Oct 2026 (implementation)
@@ -523,3 +523,36 @@ subscriber's, bounded per call. (Changed by the Week 6 review below.)
   period already paid for.
 - **L3:** at most 30 planted cells per cleanup transaction, so it stays within
   the 32 inputs a status reads and is never dated as a charge.
+
+## Review, 1 Dec 2026
+
+- **LM1: the charger's fee cell.** A charge took a random fee cell from the
+  indexer, with no pool check, and the retry clears CCC's cache (the only thing
+  that hid the client's own pending spend), so two charges in one block over one
+  fee cell failed every attempt. The fee cell is now picked like a payout cell:
+  pool-checked (`get_live_cell` with the pool), never one a rejection named; with
+  every fee cell spent in the pool nothing is sent, and after the last attempt
+  the charge throws `"fee-busy"`. Charges at once need one fee cell each.
+- **L1: the last charge.** The lock lets a charge take a whole cell holding less
+  than the price, but the library takes a whole balance only when it is exactly
+  one price; a smaller remainder comes back on cancel. The docs now say so, and
+  `chargesLeft` counts the whole-balance charge (it reported one too few for an
+  exact multiple of a price of 153 CKB or more).
+- **L2: a stateless status grants by lock, not by account.** A subscriber who
+  cancels and re-opens with the same terms can present every account they ever
+  opened with, since the status counts every paying cell under the lock with no
+  link to the presented opening. Not fixed in code: a lineage walk costs one
+  lookup per charge since the opening (unbounded for long subscriptions) and
+  would not separate two cells opened side by side outside the library, which a
+  charge merges. Documented in API.md (`subscriptionStatus`, "Limit") with the
+  mitigations: key entitlements by the subscriber lock (or derive the account
+  from it), or keep a database (first claim wins per lock).
+- **L3: a cancel is final only once committed.** `cancelSubscription` returns on
+  pool acceptance; a charge can still replace it (RBF) or be mined first.
+  Documented: wait for the commit, call again, `nothingFound` confirms.
+- **L4: an opening always spends a cell under the subscriber's own lock.**
+  Without `account`, CCC could fill an opening from the signer's other
+  addresses and `verifySubscription` then refused the paid opening. One plain
+  cell of the subscriber's own address is now added, or the opening refuses with
+  `"no-owner-cell"` before signing.
+- **Wording:** "at most once per period" is per cell; the library keeps one.
