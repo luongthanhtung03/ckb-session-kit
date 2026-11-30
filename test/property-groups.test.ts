@@ -279,7 +279,7 @@ function randomCase(seed: number): Plan {
       const whole = g.kind === "subscription" && r.bool(shape === "creator" ? 0.95 : 0.3);
       const capacity = whole ? g.maxPerTx : r.edgy(61n * CKB, 2000n * CKB, [100n * CKB, 500n * CKB]);
       let type: ccc.Script | undefined;
-      let data = new Uint8Array();
+      let data: Uint8Array = new Uint8Array();
       if (g.token && r.bool(0.75)) {
         const amount = r.edgy(0n, 5000n * T, [g.token.max, 1000n * T]);
         ({ type, data } = tokenCell(g.token.type, amount, r.bool(0.04) ? 15 : 16));
