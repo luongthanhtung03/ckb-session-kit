@@ -16,8 +16,8 @@ import {
   keyCellFloor,
   ownerSweep,
   ownOrigin,
+  pickFreeCell,
   plainXudtFault,
-  randomPick,
   completeFeeOrNoFeeCell,
   rebuildOnDeadInputs,
   type RetryOptions,
@@ -663,9 +663,11 @@ async function chargeOnce(
   }
 
   // The charger's own cell authorises the charge and pays the fee; it comes back last, smaller.
-  // A random one, so charges of many subscriptions at once rarely collide (review, 28 Oct).
+  // A random one, so charges of many subscriptions at once rarely collide (review, 28 Oct),
+  // that no transaction in the node's pool spends and no rejection named: CCC's cache,
+  // which would skip this client's own pending spends, is cleared before a retry (review, 1 Dec, LM1).
   const floor = keyCellFloor(chargerLock);
-  const keyCell = randomPick(await feeCells(client, chargerLock, floor));
+  const keyCell = await pickFreeCell(client, chargerLock, await feeCells(client, chargerLock, floor), avoid, feeBusy);
   if (!keyCell) throw new SessionBalanceError(`the charger needs a plain cell of at least ${ccc.fixedPointToString(floor + FEE_CELL_MARGIN)} CKB for fees`, "no-fee-cell");
   tx.inputs.push(ccc.CellInput.from({ previousOutput: keyCell.outPoint }));
   tx.addOutput({ lock: chargerLock, capacity: 0n });
@@ -697,6 +699,13 @@ async function feeCells(client: ccc.Client, lock: ccc.Script, floor: bigint): Pr
   // The change of this client's last charge, spent since by another instance, must not pay this one's fee.
   return withoutDeadCached(client, lock, cells);
 }
+
+const feeBusy = () =>
+  new SessionBalanceError(
+    "every fee cell of the charger is being spent by another charge in the node's pool: try again after a block, " +
+      "or give the charger more plain cells",
+    "fee-busy",
+  );
 
 /**
  * The subscriber takes everything left back, in owner mode: no creator involved

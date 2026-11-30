@@ -458,7 +458,10 @@ CCC's "Insufficient CKB" when the cell holds its floor but not the fee) or
 `"no-payout-cell"` (the recipient or `payTo` has no cell to top up, or none of its
 token cells can take the payment without passing 2^128 - 1 units) or
 `"payout-busy"` (every payout cell is being spent by another payment in the
-node's pool: nothing was sent; try again after a block) or `"no-owner-cell"` (an
+node's pool: nothing was sent; try again after a block) or `"fee-busy"` (a
+subscription charge found every fee cell of the charger it checked spent by
+another charge in the node's pool: nothing was sent; try again after a block, or
+give the charger more plain cells) or `"no-owner-cell"` (an
 owner sweep, in `closeSession`, `recoverSessions`, `cancelSubscription` or
 `clearPlantedCells`, needs a plain cell under the owner's lock to prove
 ownership, and there is none; nothing was signed for that sweep, though in
@@ -655,6 +658,14 @@ one change that keeps all the CKB and exactly 16 data bytes. Like
 `spendInSession`, it leaves out cells only the client's cache still lists once
 the node has them spent, picks `payTo`'s cell with `pickPayoutCell`, and is
 built again (up to `retry.attempts`) if the node rejects it for a spent cell.
+The charger's fee cell is picked the same way: at random among those no
+transaction in the node's pool spends and no rejection named, so charges sent
+at the same moment (by one server or several, with a fresh client each) do not
+keep picking a fee cell another pending charge spends. When every fee cell
+checked is spent in the pool, nothing is sent and, after the last attempt, it
+throws `SessionBalanceError` `"fee-busy"`. Charges at once need one fee cell
+each, so a charger that charges many subscriptions in one block should hold as
+many plain cells.
 
 ### `cancelSubscription(subscriber, deployment, subscription) → { txHash?, refunded, refundedTokens?, nothingFound? }`
 Owner-mode sweep of everything left; no creator involved, no wait. Tokens come

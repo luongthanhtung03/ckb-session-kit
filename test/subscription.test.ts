@@ -448,6 +448,113 @@ describe("chargeSubscription", () => {
     expect(short).toBeInstanceOf(SessionBalanceError);
     expect(short.reason).toBe("no-fee-cell");
   });
+
+  // Review, 1 Dec, LM1: two charges in one block, over the charger's fee cells. The
+  // fee cell is checked against the node's pool like a payout cell, and a cell a
+  // rejection named is not picked again: CCC's cache, which would hide this client's
+  // own pending spend, is cleared before each retry (and empty in a fresh client).
+  describe("the charger's fee cell, with charges at the same moment", () => {
+    async function charging(feeCells: ccc.Cell[], pool: Set<string>) {
+      vi.spyOn(ccc.Transaction.prototype, "completeFeeChangeToOutput").mockResolvedValue([0, true] as never);
+      const { client: c0 } = fakeClient([]);
+      const r = await roles(c0);
+      const subCell = cellOf(subscriptionLock(d, r.sub), 500n * CKB);
+      const { client, sent } = fakeClient([subCell, cellOf(r.payToLock, 200n * CKB), ...feeCells]);
+      const live = client.getCellLive.bind(client);
+      let poolChecks = 0;
+      // get_live_cell with include_tx_pool: a cell a pool transaction spends is dead.
+      client.getCellLive = (async (op: ccc.OutPointLike, withData?: boolean, includeTxPool?: boolean) => {
+        if (includeTxPool) {
+          poolChecks++;
+          if (pool.has(ccc.hexFrom(ccc.OutPoint.from(op).toBytes()))) return undefined;
+        }
+        return live(op, withData, includeTxPool);
+      }) as never;
+      // A refused send is unknown to the node (signAndSend asks before calling it a refusal).
+      client.getTransaction = (async () => undefined) as never;
+      const feeIn = (t: ccc.Transaction) => t.inputs[t.inputs.length - 1].previousOutput;
+      return { r, client, sent, feeIn, poolChecks: () => poolChecks };
+    }
+    const k = (c: ccc.Cell) => ccc.hexFrom(c.outPoint.toBytes());
+
+    it("takes a fee cell no transaction in the node's pool spends, whatever the random pick", async () => {
+      const { client: c0 } = fakeClient([]);
+      const { chargerLock } = await roles(c0);
+      const spent = cellOf(chargerLock, 100n * CKB);
+      const free = cellOf(chargerLock, 100n * CKB);
+      for (const random of [0, 0.99]) {
+        vi.spyOn(Math, "random").mockReturnValue(random);
+        const t = await charging([spent, free], new Set([k(spent)]));
+        await chargeSubscription(new ccc.SignerCkbPrivateKey(t.client, keys.charger), d, t.r.sub, { payTo: t.r.payTo, topUp: true });
+        expect(t.sent).toHaveLength(1);
+        expect(t.feeIn(t.sent[0]).eq(free.outPoint)).toBe(true);
+        expect(t.poolChecks()).toBeGreaterThan(0);
+        vi.restoreAllMocks();
+      }
+    });
+
+    it("sends nothing while the only fee cell is spent in the pool, and says fee-busy after the last attempt", async () => {
+      const { client: c0 } = fakeClient([]);
+      const { chargerLock } = await roles(c0);
+      const only = cellOf(chargerLock, 100n * CKB);
+      const t = await charging([only], new Set([k(only)]));
+      const e = await chargeSubscription(new ccc.SignerCkbPrivateKey(t.client, keys.charger), d, t.r.sub, {
+        payTo: t.r.payTo,
+        topUp: true,
+        retry: { attempts: 3, delayMs: 0 },
+      }).catch((x: unknown) => x);
+      expect(e).toBeInstanceOf(SessionBalanceError);
+      expect(e).toMatchObject({ reason: "fee-busy" });
+      expect(t.sent).toHaveLength(0);
+    });
+
+    it("after an RBF rejection (no out point named), the retry takes another fee cell once the pool shows the first spent", async () => {
+      const { client: c0 } = fakeClient([]);
+      const { chargerLock } = await roles(c0);
+      const a = cellOf(chargerLock, 100n * CKB);
+      const b = cellOf(chargerLock, 100n * CKB);
+      const pool = new Set<string>();
+      const t = await charging([a, b], pool);
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      const replies: ccc.Transaction[] = [];
+      t.client.sendTransaction = (async (tx: ccc.TransactionLike) => {
+        const sent = ccc.Transaction.from(tx);
+        replies.push(sent);
+        if (replies.length === 1) {
+          // Another charge spending the same fee cell reached the pool first.
+          pool.add(ccc.hexFrom(t.feeIn(sent).toBytes()));
+          throw new ccc.ErrorClientRBFRejected(
+            { message: "PoolRejectedRBF", code: -1111, data: 'RBFRejected("current fee is 1000, expect it to >= 2000 to replace old txs")' },
+            1000n,
+            2000n,
+          );
+        }
+        return sent.hash();
+      }) as never;
+      await chargeSubscription(new ccc.SignerCkbPrivateKey(t.client, keys.charger), d, t.r.sub, { payTo: t.r.payTo, topUp: true, retry: { delayMs: 0 } });
+      expect(replies).toHaveLength(2);
+      expect(t.feeIn(replies[1]).eq(t.feeIn(replies[0]))).toBe(false);
+    });
+
+    it("does not pick a fee cell a Dead rejection named again, even while the pool check still says it is live", async () => {
+      const { client: c0 } = fakeClient([]);
+      const { chargerLock } = await roles(c0);
+      const a = cellOf(chargerLock, 100n * CKB);
+      const b = cellOf(chargerLock, 100n * CKB);
+      const t = await charging([a, b], new Set());
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      const replies: ccc.Transaction[] = [];
+      t.client.sendTransaction = (async (tx: ccc.TransactionLike) => {
+        const sent = ccc.Transaction.from(tx);
+        replies.push(sent);
+        if (replies.length === 1) throw new Error(`TransactionFailedToResolve: Resolve failed Dead(OutPoint(${ccc.hexFrom(t.feeIn(sent).toBytes())}))`);
+        return sent.hash();
+      }) as never;
+      await chargeSubscription(new ccc.SignerCkbPrivateKey(t.client, keys.charger), d, t.r.sub, { payTo: t.r.payTo, topUp: true, retry: { delayMs: 0 } });
+      expect(replies).toHaveLength(2);
+      expect(t.feeIn(replies[1]).eq(t.feeIn(replies[0]))).toBe(false);
+    });
+  });
 });
 
 describe("verifySubscription", () => {

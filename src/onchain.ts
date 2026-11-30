@@ -55,6 +55,10 @@ export interface SessionCells {
  * - `payout-busy`: every payout cell checked is being spent by a transaction in
  *   the node's pool (other payers at the same moment). Nothing was sent; try
  *   again after a block, or give the recipient more cells (`createPayoutCells`).
+ * - `fee-busy`: a subscription charge found every fee cell of the charger it
+ *   checked spent by a transaction in the node's pool (other charges at the same
+ *   moment). Nothing was sent; try again after a block, or give the charger more
+ *   plain cells so charges at once rarely need the same one.
  * - `no-owner-cell`: an owner sweep (`closeSession`, `recoverSessions`, and for
  *   a subscription `cancelSubscription` and `clearPlantedCells`) needs one plain
  *   cell (no type, no data) under the owner's lock itself to prove ownership, and
@@ -70,7 +74,13 @@ export interface SessionCells {
  * both are the creator's), and `not-indexed-yet` is about the node's indexer.
  * Other balance errors have no `reason`.
  */
-export type SessionBalanceReason = "no-fee-cell" | "no-payout-cell" | "payout-busy" | "no-owner-cell" | "not-indexed-yet";
+export type SessionBalanceReason =
+  | "no-fee-cell"
+  | "no-payout-cell"
+  | "payout-busy"
+  | "fee-busy"
+  | "no-owner-cell"
+  | "not-indexed-yet";
 
 export class SessionBalanceError extends Error {
   readonly reason?: SessionBalanceReason;
@@ -346,9 +356,26 @@ export async function pickPayoutCell(
   cells: ccc.Cell[],
   avoid: ReadonlySet<string> = new Set(),
 ): Promise<ccc.Cell | undefined> {
+  return pickFreeCell(client, lock, cells, avoid, payoutBusy);
+}
+
+/**
+ * `pickPayoutCell` for any kind of cell, throwing `busy()` when every cell is
+ * left out or spent in the node's pool: also how a subscription charge picks the
+ * charger's fee cell, so it does not depend on CCC's cache (which
+ * `rebuildOnDeadInputs` clears before a retry) to skip a cell another pending
+ * charge spends (review, 1 Dec, LM1).
+ */
+export async function pickFreeCell(
+  client: ccc.Client,
+  lock: ccc.Script,
+  cells: ccc.Cell[],
+  avoid: ReadonlySet<string>,
+  busy: () => Error,
+): Promise<ccc.Cell | undefined> {
   if (!cells.length) return undefined;
   const usable = cells.filter((c) => !avoid.has(outPointKey(c.outPoint)));
-  if (!usable.length) throw payoutBusy();
+  if (!usable.length) throw busy();
   const cached = await cachedOutPoints(client, lock);
   const isCached = (c: ccc.Cell) => cached.has(outPointKey(c.outPoint));
   const order = [...shuffled(usable.filter((c) => !isCached(c))), ...shuffled(usable.filter(isCached))];
@@ -364,7 +391,7 @@ export async function pickPayoutCell(
   );
   const first = (state: "free" | "unknown") => checked[states.indexOf(state)];
   const picked = first("free") ?? first("unknown") ?? randomPick(order.slice(MAX_POOL_CHECKS));
-  if (!picked) throw payoutBusy();
+  if (!picked) throw busy();
   return picked;
 }
 
@@ -525,10 +552,11 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
  * Runs `build` (which builds and sends a transaction). If the node definitely
  * refused it because an input was already spent (`Dead`, `Unknown`, or an RBF
  * refusal for a conflict in its pool), or `build` sent nothing because every
- * payout cell was busy ("payout-busy"), clears the client's cache, waits, and
+ * payout cell (or, for a charge, every fee cell) was busy ("payout-busy",
+ * "fee-busy"), clears the client's cache, waits, and
  * runs it again, up to `retry.attempts` in all (audit, 31 Oct; mentor review,
  * 2 Nov). `build` is given the out points rejections named, so a payout cell
- * the node called spent is not picked again. The wait is `retry.delayMs`,
+ * (or a charge's fee cell) the node called spent is not picked again. The wait is `retry.delayMs`,
  * doubling each time, times a random 0.5 to 1.5, so payers that collided do
  * not retry in step.
  *
@@ -553,7 +581,7 @@ export async function rebuildOnDeadInputs<T>(
     try {
       return await build(avoid);
     } catch (e) {
-      const busy = e instanceof SessionBalanceError && e.reason === "payout-busy";
+      const busy = e instanceof SessionBalanceError && (e.reason === "payout-busy" || e.reason === "fee-busy");
       if (!(busy || deadInputs(e) || poolConflict(e)) || attempt >= attempts) throw e;
       const named = rejectedOutPoint(e);
       if (named) avoid.add(named);
