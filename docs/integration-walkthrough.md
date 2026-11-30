@@ -7,7 +7,9 @@ worked example is CrowdCell, a crowdfunding dApp on CKB, and its
 pledge session: resend a pledge that lost the race without a second wallet
 prompt (testnet)". It is the first integration of this kit into an outside
 project: contributed by the kit's author and approved by CrowdCell's
-maintainer after testing it on testnet with JoyID. It is open, not merged yet.
+maintainer after testing it on testnet with JoyID. It was merged on 30 Nov 2026
+([`29657ec`](https://github.com/alesfer001/CrowdCell/commit/29657ec71a62546b788dc256b7e596791b1bc0ad));
+the review rounds are in [CASE-STUDY-CROWDCELL.md](CASE-STUDY-CROWDCELL.md).
 
 The problem it solves: every pledge spends the campaign cell, so when two
 pledges land at once the node refuses the second, the page rebuilds it, and the
@@ -130,9 +132,11 @@ Points that matter:
   it with nothing left. Close clears it: `closeSession` returns
   `nothingFound` when the node does not know `openTx`, and the key is then
   forgotten. Alternatively, catch the error from `openSession` and clear the
-  store once `client.getTransaction(binding.openTx)` shows the node does not
-  have it; while the node has it, keep the key, since the funding may still
-  commit.
+  store only when it is a refusal you recognise (the node will never take the
+  funding). Do not clear it because `client.getTransaction(binding.openTx)`
+  does not find the funding: behind a load-balanced RPC another backend may
+  have taken it, and a forgotten key loses the key cell for good. Any other
+  error keeps the key, and Close settles it.
 - **`onWarning` runs before the wallet prompt.** Throwing from it stops the
   opening with nothing signed. CrowdCell accepts `no-rate-limit` (pledges may
   follow each other in consecutive blocks) and refuses a wallet lock build the
@@ -369,8 +373,8 @@ commit, so a 30 s wait is not always enough: CrowdCell
 [pull request #15](https://github.com/alesfer001/CrowdCell/pull/15)
 ([`0a67ff3`](https://github.com/alesfer001/CrowdCell/pull/15/commits/0a67ff3e7f1002a2c9e6b197da7822fa2fddba8e)),
 separate from #14, makes the page's retry loop wait up to 90 s after an RBF
-refusal. Both PRs are open; once both are merged, the same loop serves the
-wallet path and the session path.
+refusal. #14 is merged and #15 is approved; once #15 is merged, the same loop
+serves the wallet path and the session path.
 
 ## 6. Tell refusals apart by reason code
 
