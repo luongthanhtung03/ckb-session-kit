@@ -204,6 +204,9 @@ swept every session cell back, decoy skipped.
   pledge session ([PR #14](https://github.com/alesfer001/CrowdCell/pull/14)):
   sizing, opening, funding the app's own transaction, falling back to the
   wallet, reason codes, closing and recovery, and what to tell the user.
+- [`docs/CASE-STUDY-CROWDCELL.md`](docs/CASE-STUDY-CROWDCELL.md): the CrowdCell
+  integration as it happened: kit calls used, testnet runs, what each review
+  round found and fixed, and lessons for other integrators.
 
 ## Example: pay-per-read
 
