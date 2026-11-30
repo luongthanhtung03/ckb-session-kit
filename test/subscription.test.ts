@@ -6,6 +6,7 @@ import { SessionBalanceError } from "../src/onchain.js";
 import { SessionPolicyError } from "../src/session.js";
 import {
   cancelSubscription,
+  chargesLeftOf,
   CLEAR_PLANTED_MEMO,
   clearPlantedCells,
   chargeSubscription,
@@ -447,6 +448,48 @@ describe("chargeSubscription", () => {
     const short = await charge([cellOf(lock, 500n * CKB), payout(), cellOf(r.chargerLock, 100n * CKB)]);
     expect(short).toBeInstanceOf(SessionBalanceError);
     expect(short.reason).toBe("no-fee-cell");
+  });
+
+  // Review, 1 Dec, L1: chargesLeft must count what chargeSubscription will actually take.
+  // Each step charges the real way and carries the change on; chargesLeft is checked before each.
+  describe("chargesLeft matches the charges the library makes", () => {
+    async function chargesMade(price: bigint, balance: bigint) {
+      vi.spyOn(ccc.Transaction.prototype, "completeFeeChangeToOutput").mockResolvedValue([0, true] as never);
+      const { client: c0 } = fakeClient([]);
+      const r = await roles(c0);
+      const sub = { ...r.sub, price };
+      const lock = subscriptionLock(d, sub);
+      const predicted = chargesLeftOf(sub, lock, balance, 0n);
+      let made = 0n;
+      for (let left = balance; left > 0n; ) {
+        expect(chargesLeftOf(sub, lock, left, 0n)).toBe(predicted - made);
+        const { client, sent } = fakeClient([cellOf(lock, left), cellOf(r.payToLock, 200n * CKB), cellOf(r.chargerLock, 100n * CKB)]);
+        const ok = await chargeSubscription(new ccc.SignerCkbPrivateKey(client, keys.charger), d, sub, { payTo: r.payTo, topUp: true }).then(
+          () => true,
+          (e: unknown) => (expect(e).toBeInstanceOf(SessionBalanceError), false),
+        );
+        if (!ok) break;
+        made++;
+        left = sent[0].outputs.filter((o) => o.lock.eq(lock)).reduce((t, o) => t + o.capacity, 0n);
+      }
+      return { predicted, made };
+    }
+
+    for (const [price, balance] of [
+      [200n, 200n], // exactly one price: taken whole
+      [200n, 400n], // an exact multiple: the last charge takes the whole balance
+      [200n, 600n],
+      [153n, 306n], // the smallest price that can take a whole cell
+      [200n, 553n], // 153 + 2 prices, then 153 left for the cancel
+      [200n, 500n], // 100 left over after two charges: refused, back on cancel
+      [10n, 500n], // a price under 153: always leaves a cell
+      [10n, 160n],
+    ] as const) {
+      it(`price ${price} CKB, balance ${balance} CKB`, async () => {
+        const { predicted, made } = await chargesMade(price * CKB, balance * CKB);
+        expect(made).toBe(predicted);
+      });
+    }
   });
 
   // Review, 1 Dec, LM1: two charges in one block, over the charger's fee cells. The

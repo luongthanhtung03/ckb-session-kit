@@ -126,8 +126,15 @@ payout cell).
 
 Charges until the cell runs dry: a subscription cell with a recipient needs 153
 CKB to exist, so a charge must either leave at least that or take the whole
-cell (only possible when the whole cell is at most the price). `budget` of
-`153 + n * price` CKB pays n periods exactly; anything left is returned on cancel.
+cell. The lock would let a charge take a whole cell holding less than the price
+(any outflow up to the price), but `chargeSubscription` never builds such a
+partial take: it takes the whole balance only when that is exactly one price
+(so only with a price of 153 CKB or more), and otherwise refuses a charge that
+would leave under 153 CKB, which then come back on cancel. `budget` of
+`153 + n * price` CKB pays n periods exactly, and with a price of 153 CKB or
+more so does `n * price`; anything left is returned on cancel. `chargesLeft`
+counts by the same rule (review, 1 Dec, L1: it used to report one too few for an
+exact multiple of such a price).
 
 ## Threats, and which rule answers each
 
@@ -276,7 +283,7 @@ fixes are in the library; the lock is unchanged.
 | M3 Key-leak row understated | Threat table corrected |
 | M4 Cancel needs a plain cell in the subscriber's wallet | Documented in the API |
 | M5 Old lock code lacks errors 16-18; in the token layout bytes 80..112 are the token | Open refuses legacy deployments; the verifier pins the current code hash and 112 bytes |
-| L1 With a price of 153 CKB or more, the cell's last 153 can be charged too | Documented |
+| L1 With a price of 153 CKB or more, the lock lets the cell's last 153 be charged too | Documented. The library only takes a whole balance of exactly one price, never a partial last charge; anything smaller comes back on cancel (1 Dec) |
 | L2 The charger can write data into the change cell, hiding it from the cell collector | Subscription cells are collected with or without data |
 | L3 Races: charge against cancel, the shared fee cell, the shared payout cell | Inherent; a lost race is a retry |
 | L4 The price must fit the payout lock's minimum cell | Checked before signing |
@@ -401,8 +408,8 @@ planted one. The guard (`withinU128`, shared with sessions and `recoverSessions`
 now keeps cells created by the subscriber or the charger first, then the smallest
 amounts.
 
-30 Oct: a charge that takes the whole balance (the last 153 CKB with a price of
-153 CKB or more, L1) leaves no change cell. The wait after the last charge was
+30 Oct: a charge that takes the whole balance (a balance of exactly one price,
+with a price of 153 CKB or more, L1) leaves no change cell. The wait after the last charge was
 measured from that change cell, so a younger top-up left behind could be charged
 as soon as it matured, under a period after the last charge; and
 `subscriptionStatus`, which reads paid periods off live cells, ended access the

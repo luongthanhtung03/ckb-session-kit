@@ -360,7 +360,9 @@ const NO_TOKEN_TARGET = "payTo has no cell of this token to top up: create one (
  * cell holding `budget` shannons goes under the session lock. No key cell: the
  * creator already owns cells under its charger key. `budget` of the cell's own
  * size (153 CKB) plus n prices pays n more periods; what is left comes back on
- * cancel. With a price of 153 CKB or more, the last 153 can be charged too.
+ * cancel. A charge leaves at least that 153 CKB behind, or takes the whole
+ * balance only when it is exactly one price (a price of 153 CKB or more), so a
+ * `budget` of n prices also pays n periods (review, 1 Dec, L1).
  *
  * `account` (the subscriber's id at the creator) is committed in the witness of
  * the subscriber's own input, which the subscriber's signature covers; the
@@ -850,10 +852,17 @@ export type SubscriptionCheck =
   | { ok: false; reason: string; code?: undefined }
   | ConfirmationFault;
 
-/** How many more prices a subscription's cells can pay. */
-function chargesLeftOf(sub: Subscription, lock: ccc.Script, balance: bigint, tokenBalance: bigint): bigint {
+/**
+ * How many more prices a subscription's cells can pay, by `chargeOnce`'s rule:
+ * each charge leaves at least a cell's size (153 CKB) behind, or nothing when it
+ * takes exactly one price. So an exact multiple of a price of 153 CKB or more
+ * pays one more than `(balance - 153) / price`: its last charge takes the whole
+ * balance (review, 1 Dec, L1).
+ */
+export function chargesLeftOf(sub: Pick<Subscription, "price" | "token">, lock: ccc.Script, balance: bigint, tokenBalance: bigint): bigint {
   if (sub.token) return tokenBalance / sub.price;
   const cellSize = ccc.CellOutput.from({ lock }, "0x").capacity;
+  if (sub.price >= cellSize && balance % sub.price === 0n) return balance / sub.price;
   return balance >= cellSize + sub.price ? (balance - cellSize) / sub.price : 0n;
 }
 

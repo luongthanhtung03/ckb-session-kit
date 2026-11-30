@@ -621,7 +621,10 @@ deployment of the lock or one whose code is not on the client's network
 (`assertCurrentDeployment`), a live subscription with exactly the same terms
 (reason `"subscription-already-open"`), and a
 price below a new payout cell's size unless `payTo` is anyone-can-pay. A budget
-of 153 CKB plus n prices pays n more periods. Keep a plain cell in the wallet:
+of 153 CKB plus n prices pays n more periods (with a price of 153 CKB or more,
+so does exactly n prices: the last charge takes the whole balance; a charge is
+never a partial price, so a remainder under 153 CKB comes back on cancel).
+Keep a plain cell in the wallet:
 cancelling needs one. `budget` is required without `token`. The subscriber's and
 the charger's locks must both pass `assertSigningLock`;
 `allowUnreviewedOwnerLock: true` lets an unreviewed subscriber lock through with
