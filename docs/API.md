@@ -551,7 +551,8 @@ cell's witnesses are signed by nobody, so a memo a relay adds there is ignored
 and cannot void the payment. With
 `token` (an xUDT type script) the price is in that token's units: only cells of
 exactly that type under `to` count, and CKB counts for nothing (nor tokens
-toward a CKB price). The payment is read with `getTransactionNoCache`: a payment
+toward a CKB price: without `token`, only plain cells under `to`, with no type,
+count, so a typed cell's CKB never pays a CKB price). The payment is read with `getTransactionNoCache`: a payment
 the node no longer knows (reorged out, replaced) is "payment not found", never
 an answer from the CCC client's cache. `minConfirmations` (default 0) asks for
 depth: see below.

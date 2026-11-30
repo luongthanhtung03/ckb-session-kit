@@ -116,8 +116,10 @@ export type AccessCheck = { ok: true; paid: bigint } | { ok: false; reason: stri
 
 /**
  * The server's side. `to` is the recipient that must have been paid, as a lock
- * script; `minAmount` in shannons. With `token` (an xUDT type script), the
- * payment is counted in that token's units instead, and `minAmount` is in units.
+ * script; `minAmount` in shannons, counted in plain (untyped) cells only: the
+ * CKB of a typed cell under `to` counts for nothing. With `token` (an xUDT type
+ * script), the payment is counted in that token's units instead, and `minAmount`
+ * is in units.
  *
  * With `minConfirmations` (default 0: committed is enough), a payment that is
  * valid in every other way but fewer than that many blocks deep (counting its
@@ -176,10 +178,11 @@ export async function verifyAccess(
   if (!paidByKey) return { ok: false, reason: "the signing key did not pay this transaction" };
   const to = ccc.Script.from(expect.to);
   const token = expect.token && ccc.Script.from(expect.token);
-  // What a cell gives the recipient: its capacity, or with a token its units of that exact token
-  // (a committed xUDT cell always holds the 16-byte amount).
+  // What a cell gives the recipient: the capacity of a plain (untyped) cell, or with a token its
+  // units of that exact token (a committed xUDT cell always holds the 16-byte amount). A typed
+  // cell's CKB does not count toward a CKB price, as in `paymentOf` (review, 1 Dec, L6).
   const value = (o: ccc.CellOutput, data: ccc.Hex): bigint =>
-    !o.lock.eq(to) ? 0n : !token ? o.capacity : o.type?.eq(token) ? tokenAmount(data) : 0n;
+    !o.lock.eq(to) ? 0n : !token ? (o.type ? 0n : o.capacity) : o.type?.eq(token) ? tokenAmount(data) : 0n;
 
   // The rest at once, reusing those already looked up.
   const inputs = await Promise.all(

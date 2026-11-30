@@ -259,6 +259,21 @@ describe("verifyAccess with a token price", () => {
     const r = await verifyAccess(client, proof, { to: creator, minAmount: 1n * CKB, memo: MEMO });
     expect(r.ok).toBe(false);
   });
+
+  // Review, 1 Dec, L6: as in paymentOf (26 Oct L3), only plain cells count toward a CKB price.
+  it("does not count a typed cell's CKB toward a CKB price, even a new one under `to`", async () => {
+    const { client, payer, creator } = await setup();
+    const res = await client.getTransactionNoCache(TX_HASH);
+    const tx = res!.transaction;
+    // The payer adds a typed cell under the creator's lock, holding far more than the price.
+    tx.outputs.push(ccc.CellOutput.from({ lock: creator, type: TOKEN, capacity: 500n * CKB }));
+    tx.outputsData.push(units(0n));
+    const proof = await signAccess(payer, TX_HASH, MEMO);
+    // The plain top-up of 1 CKB still counts; the 500 CKB typed cell does not.
+    expect(await verifyAccess(client, proof, { to: creator, minAmount: 1n * CKB, memo: MEMO })).toEqual({ ok: true, paid: 1n * CKB });
+    const r = await verifyAccess(client, proof, { to: creator, minAmount: 2n * CKB, memo: MEMO });
+    expect(r).toEqual({ ok: false, reason: "paid 1 CKB, below the price" });
+  });
 });
 
 // Review #47 point 5: an optional confirmation depth. Confirmations = tip - block + 1.
