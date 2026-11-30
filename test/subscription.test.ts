@@ -248,6 +248,84 @@ describe("openSubscription", () => {
   });
 });
 
+// Review, 1 Dec, L4: verifySubscription requires the opening to spend a cell under the
+// subscriber's own lock. CCC may fill an opening from the signer's other addresses (an
+// anyone-can-pay address under the same key); with or without `account`, the opening then
+// takes one plain cell of the subscriber's own, or refuses before anything is signed.
+describe("openSubscription always spends a cell under the subscriber's own lock", () => {
+  async function opening(ownCells: (lock: ccc.Script) => ccc.Cell[], account?: string) {
+    const { client: c0 } = fakeClient([]);
+    const r = await roles(c0);
+    const subscriberLock = (await r.subscriber.getRecommendedAddressObj()).script;
+    const acp = await c0.getKnownScript(ccc.KnownScript.AnyoneCanPay);
+    // The same key's anyone-can-pay address: another lock, so not proof of the subscriber.
+    const otherLock = ccc.Script.from({ codeHash: acp.codeHash, hashType: acp.hashType, args: subscriberLock.args });
+    const other = cellOf(otherLock, 1000n * CKB);
+    const own = ownCells(subscriberLock);
+    vi.spyOn(ccc.Transaction.prototype, "completeInputsByCapacity").mockImplementation(async function (this: ccc.Transaction) {
+      this.inputs.push(ccc.CellInput.from({ previousOutput: other.outPoint }));
+      return 1 as never;
+    });
+    vi.spyOn(ccc.Transaction.prototype, "completeFeeBy").mockResolvedValue([0, false] as never);
+    const { client, sent } = fakeClient([other, ...own, cellOf(r.payToLock, 200n * CKB)]);
+    const subscriber = new ccc.SignerCkbPrivateKey(client, keys.subscriber);
+    const charger = (await r.charger.getRecommendedAddressObj()).toString();
+    const result = await openSubscription(subscriber, d, {
+      charger,
+      payTo: r.payTo,
+      price: 10n * CKB,
+      periodBlocks: PERIOD,
+      budget: 173n * CKB,
+      ...(account !== undefined && { account }),
+    }).catch((e: unknown) => e);
+    return { result, sent, own, other, subscriberLock };
+  }
+
+  it("without `account`, adds one plain cell of the subscriber's own when CCC picked none", async () => {
+    const { sent, own } = await opening((lock) => [cellOf(lock, 0n, { type: ccc.Script.from({ codeHash: h("ee"), hashType: "type", args: "0x" }) }), cellOf(lock, 100n * CKB)]);
+    expect(sent).toHaveLength(1);
+    const ins = sent[0].inputs.map((i) => i.previousOutput);
+    expect(ins.some((op) => op.eq(own[1].outPoint))).toBe(true); // the plain one
+    expect(ins.some((op) => op.eq(own[0].outPoint))).toBe(false); // never a typed one
+  });
+
+  it("with `account`, puts the memo on that added cell", async () => {
+    const { sent, own } = await opening((lock) => [cellOf(lock, 100n * CKB)], "alice");
+    const i = sent[0].inputs.findIndex((x) => x.previousOutput.eq(own[0].outPoint));
+    expect(i).toBeGreaterThanOrEqual(0);
+    expect(sent[0].getWitnessArgsAt(i)?.inputType).toBe(subscriptionMemo("alice"));
+  });
+
+  it("refuses with no-owner-cell, before signing, when the subscriber's own address holds no plain cell", async () => {
+    for (const account of [undefined, "alice"]) {
+      const { result, sent } = await opening(() => [], account);
+      expect(result).toBeInstanceOf(SessionBalanceError);
+      expect(result).toMatchObject({ reason: "no-owner-cell" });
+      expect(sent).toHaveLength(0);
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("adds nothing when CCC already picked a cell of the subscriber's own", async () => {
+    const { client: c0 } = fakeClient([]);
+    const r = await roles(c0);
+    const subscriberLock = (await r.subscriber.getRecommendedAddressObj()).script;
+    const own = cellOf(subscriberLock, 1000n * CKB);
+    const spare = cellOf(subscriberLock, 100n * CKB);
+    vi.spyOn(ccc.Transaction.prototype, "completeInputsByCapacity").mockImplementation(async function (this: ccc.Transaction) {
+      this.inputs.push(ccc.CellInput.from({ previousOutput: own.outPoint }));
+      return 1 as never;
+    });
+    vi.spyOn(ccc.Transaction.prototype, "completeFeeBy").mockResolvedValue([0, false] as never);
+    const { client, sent } = fakeClient([own, spare, cellOf(r.payToLock, 200n * CKB)]);
+    const subscriber = new ccc.SignerCkbPrivateKey(client, keys.subscriber);
+    const charger = (await r.charger.getRecommendedAddressObj()).toString();
+    await openSubscription(subscriber, d, { charger, payTo: r.payTo, price: 10n * CKB, periodBlocks: PERIOD, budget: 173n * CKB });
+    expect(sent[0].inputs.some((i) => i.previousOutput.eq(spare.outPoint))).toBe(false);
+    expect(sent[0].inputs).toHaveLength(2); // payTo's cell and the subscriber's
+  });
+});
+
 describe("chargeSubscription", () => {
   it("refuses before a full period, saying how long to wait", async () => {
     const { client } = fakeClient([]);

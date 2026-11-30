@@ -464,7 +464,8 @@ another charge in the node's pool: nothing was sent; try again after a block, or
 give the charger more plain cells) or `"no-owner-cell"` (an
 owner sweep, in `closeSession`, `recoverSessions`, `cancelSubscription` or
 `clearPlantedCells`, needs a plain cell under the owner's lock to prove
-ownership, and there is none; nothing was signed for that sweep, though in
+ownership, and there is none, or `openSubscription` needs one as the input the
+creator's check looks for; nothing was signed for that sweep, though in
 `recoverSessions`' one-session-at-a-time fallback earlier sweeps may already
 have been sent) or
 `"not-indexed-yet"` (`closeSession` found no cell under the session or the key
@@ -612,9 +613,13 @@ anyone-can-pay and hold a cell of the token; charges top it up.
 ### `openSubscription(subscriber, deployment, { charger, payTo, price, periodBlocks, budget?, token?, account?, beforeSend?, onWarning? }) → { txHash, subscription }`
 One transaction, one subscriber signature: the first period's price goes to
 `payTo` at once (a new cell cannot be charged for a whole period), and one cell of
-`budget` goes under the session lock; no key cell. With `account`,
-`subscriptionMemo(account)` is committed in the witness of the subscriber's own
-input. Refuses terms the lock would not enforce as meant: a price or period of 0,
+`budget` goes under the session lock; no key cell. The opening always spends a
+cell under the subscriber's own lock (`verifySubscription` requires it): when
+CCC filled it from the signer's other addresses only (an anyone-can-pay address
+under the same key, an EVM wallet's PW-Lock), one plain cell of the subscriber's
+own address is added, and with none there it throws `SessionBalanceError`
+`"no-owner-cell"` before anything is signed. With `account`,
+`subscriptionMemo(account)` is committed in the witness of that input. Refuses terms the lock would not enforce as meant: a price or period of 0,
 `payTo` equal to the charger (every charge would fail with error 17), the
 subscriber as charger or payout, a charger lock that needs no signature, an old
 deployment of the lock or one whose code is not on the client's network

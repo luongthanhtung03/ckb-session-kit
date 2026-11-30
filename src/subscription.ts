@@ -364,6 +364,12 @@ const NO_TOKEN_TARGET = "payTo has no cell of this token to top up: create one (
  * balance only when it is exactly one price (a price of 153 CKB or more), so a
  * `budget` of n prices also pays n periods (review, 1 Dec, L1).
  *
+ * The opening always spends a cell under the subscriber's own lock, which
+ * `verifySubscription` requires: when CCC picked none (it may fill the
+ * transaction from the signer's other addresses), one plain cell of the
+ * subscriber's own is added, or a `SessionBalanceError` "no-owner-cell" is
+ * thrown before anything is signed.
+ *
  * `account` (the subscriber's id at the creator) is committed in the witness of
  * the subscriber's own input, which the subscriber's signature covers; the
  * creator checks it with `verifySubscription`, so nobody else can present this
@@ -482,15 +488,18 @@ export async function openSubscription(
     }
   }
   await tx.completeInputsByCapacity(subscriber);
-  if (opts.account !== undefined) {
-    let mine = -1;
-    for (let i = 0; i < tx.inputs.length && mine < 0; i++) {
-      await tx.inputs[i].completeExtraInfos(client);
-      if (tx.inputs[i].cellOutput?.lock.eq(subscriberLock)) mine = i;
-    }
-    if (mine < 0) throw new SessionBalanceError("no input of the subscriber to carry the account memo");
-    tx.setWitnessArgsAt(mine, { inputType: subscriptionMemo(opts.account) });
+  // An input under the subscriber's lock itself, with or without `account`:
+  // `verifySubscription` refuses an opening that spends none, and CCC may have
+  // filled the transaction from the signer's other addresses (an anyone-can-pay
+  // address under the same key, an EVM wallet's PW-Lock). Then one plain cell
+  // of the subscriber's own is added (review, 1 Dec, L4).
+  let mine = -1;
+  for (let i = 0; i < tx.inputs.length && mine < 0; i++) {
+    await tx.inputs[i].completeExtraInfos(client);
+    if (tx.inputs[i].cellOutput?.lock.eq(subscriberLock)) mine = i;
   }
+  if (mine < 0) mine = await addOwnPlainCell(tx, client, subscriberLock);
+  if (opts.account !== undefined) tx.setWitnessArgsAt(mine, { inputType: subscriptionMemo(opts.account) });
   await tx.completeFeeBy(subscriber);
   let funded = sub;
   const txHash = await signAndSend(subscriber, tx, async (hash) => {
@@ -498,6 +507,32 @@ export async function openSubscription(
     await opts.beforeSend?.(funded);
   });
   return { txHash, subscription: funded };
+}
+
+/**
+ * Adds one plain cell (no type, no data) under `lock` itself to `tx` and returns
+ * its input index. Searched by exact lock, never through the signer, whose
+ * search covers its other addresses too. Throws a `SessionBalanceError`
+ * "no-owner-cell" when `lock` holds none; nothing is signed then.
+ */
+async function addOwnPlainCell(tx: ccc.Transaction, client: ccc.Client, lock: ccc.Script): Promise<number> {
+  const taken = new Set(tx.inputs.map((i) => ccc.hexFrom(i.previousOutput.toBytes())));
+  for await (const cell of client.findCells({
+    script: lock,
+    scriptType: "lock",
+    scriptSearchMode: "exact",
+    filter: { scriptLenRange: [0, 1], outputDataLenRange: [0, 1] },
+    withData: true,
+  })) {
+    if (cell.cellOutput.type || cell.outputData !== "0x" || taken.has(ccc.hexFrom(cell.outPoint.toBytes()))) continue;
+    tx.inputs.push(ccc.CellInput.from({ previousOutput: cell.outPoint, cellOutput: cell.cellOutput, outputData: cell.outputData }));
+    return tx.inputs.length - 1;
+  }
+  throw new SessionBalanceError(
+    "the opening needs one input under the subscriber's own address (the creator's check requires it), " +
+      "and that address holds no plain cell: send some CKB to it",
+    "no-owner-cell",
+  );
 }
 
 /**

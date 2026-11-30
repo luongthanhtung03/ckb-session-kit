@@ -62,7 +62,8 @@ export interface SessionCells {
  * - `no-owner-cell`: an owner sweep (`closeSession`, `recoverSessions`, and for
  *   a subscription `cancelSubscription` and `clearPlantedCells`) needs one plain
  *   cell (no type, no data) under the owner's lock itself to prove ownership, and
- *   the owner holds none; send some CKB to it.
+ *   the owner holds none; send some CKB to it. `openSubscription` needs one too,
+ *   as the subscriber's input that `verifySubscription` looks for.
  * - `not-indexed-yet`: `closeSession` found no cell under the session or the key,
  *   but cannot yet tell that none is left: the funding transaction is still
  *   pending or proposed, or committed with outputs the indexer has not listed, or
