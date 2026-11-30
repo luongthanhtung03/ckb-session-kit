@@ -20,19 +20,30 @@
  */
 import { ccc } from "@ckb-ccc/core";
 import { createServer, type IncomingMessage } from "node:http";
-import { pathToFileURL } from "node:url";
-import { paymentMemo, verifyAccess, type AccessProof } from "ckb-session-kit";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { MAX_MIN_CONFIRMATIONS, paymentMemo, verifyAccess, type AccessProof } from "ckb-session-kit";
 
 const CKB = 100_000_000n;
 const PRICE = 1n * CKB;
 const ARTICLES = new Map([["hello", "Paid for with a session key, released after an on-chain check."]]);
 
 /**
- * Blocks a payment must be under before it counts (its own block is 1). 0 (committed
- * is enough) is fine on testnet; on mainnet, choose a depth: a payment whose block
- * is reorged out never happened (docs/API.md, "Confirmation depth").
+ * MIN_CONFIRMATIONS: blocks a payment must be under before it counts (its own block
+ * is 1). 0 (committed is enough) is fine on testnet; on mainnet, choose a depth: a
+ * payment whose block is reorged out never happened (docs/API.md, "Confirmation
+ * depth"). Read once, at start: anything but an integer from 0 to
+ * MAX_MIN_CONFIRMATIONS stops the server with a clear message, rather than
+ * answering every reader 503.
  */
-const MIN_CONFIRMATIONS = Number(process.env.MIN_CONFIRMATIONS ?? 0);
+export function minConfirmationsFrom(value: string | undefined): number {
+  if (value === undefined || value.trim() === "") return 0;
+  const n = Number(value);
+  if (!/^\s*\d+\s*$/.test(value) || !Number.isSafeInteger(n) || n > MAX_MIN_CONFIRMATIONS) {
+    throw new Error(`MIN_CONFIRMATIONS must be an integer from 0 to ${MAX_MIN_CONFIRMATIONS}, got ${JSON.stringify(value)}`);
+  }
+  return n;
+}
 
 /** The largest request body read: a proof is well under 1 KiB. */
 export const MAX_BODY_BYTES = 16 * 1024;
@@ -76,7 +87,7 @@ export async function article(
   client: ccc.Client,
   creator: ccc.Script,
   raw: string | undefined,
-  minConfirmations: number = MIN_CONFIRMATIONS,
+  minConfirmations = 0,
 ): Promise<Reply> {
   if (raw === undefined) return { status: 413, body: { error: "request too large" } };
   let id: unknown, proof: unknown;
@@ -106,6 +117,7 @@ export async function article(
 }
 
 async function main(): Promise<void> {
+  const minConfirmations = minConfirmationsFrom(process.env.MIN_CONFIRMATIONS);
   const client = new ccc.ClientPublicTestnet();
   // Resolved once, at start: a missing or wrong CREATOR is a setup error, never a reader's.
   const { script: creator } = await ccc.Address.fromString(process.env.CREATOR ?? "", client);
@@ -121,12 +133,26 @@ async function main(): Promise<void> {
     } catch {
       return reply({ status: 400, body: { error: "bad request" } });
     }
-    reply(await article(client, creator, raw));
+    reply(await article(client, creator, raw, minConfirmations));
     if (raw === undefined) req.destroy(); // stop reading the rest
   }).listen(8787, () => console.log("paywall on http://localhost:8787/article"));
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+
+/**
+ * Whether this file is the script node was started with. Both paths go through
+ * `realpathSync`, so it still holds when run through a symlink or a junction.
+ */
+export function isMain(metaUrl: string, argv1: string | undefined = process.argv[1]): boolean {
+  if (!argv1) return false;
+  try {
+    return realpathSync(fileURLToPath(metaUrl)) === realpathSync(argv1);
+  } catch {
+    return false;
+  }
+}
+
+if (isMain(import.meta.url)) {
   main().catch((e) => {
     console.error(e);
     process.exit(1);

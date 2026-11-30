@@ -9,7 +9,8 @@
  * pay into an anyone-can-pay cell with `topUp: true` (see paywall-server.ts).
  */
 import { ccc } from "@ckb-ccc/core";
-import { pathToFileURL } from "node:url";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import {
   closeSession,
   createSession,
@@ -81,7 +82,21 @@ async function main(): Promise<void> {
   console.log(`closed   sweep ${sweepTx} · key cell ${keyTx ?? keyError}`);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+
+/**
+ * Whether this file is the script node was started with. Both paths go through
+ * `realpathSync`, so it still holds when run through a symlink or a junction.
+ */
+export function isMain(metaUrl: string, argv1: string | undefined = process.argv[1]): boolean {
+  if (!argv1) return false;
+  try {
+    return realpathSync(fileURLToPath(metaUrl)) === realpathSync(argv1);
+  } catch {
+    return false;
+  }
+}
+
+if (isMain(import.meta.url)) {
   main().catch((e) => {
     console.error(e);
     process.exit(1);

@@ -6,8 +6,12 @@
  */
 import { ccc } from "@ckb-ccc/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { article, isAccessProof, MAX_BODY_BYTES, readBody } from "./paywall-server.js";
-import { committed } from "./node-quickstart.js";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { article, isAccessProof, isMain as serverIsMain, MAX_BODY_BYTES, minConfirmationsFrom, readBody } from "./paywall-server.js";
+import { committed, isMain as quickstartIsMain } from "./node-quickstart.js";
 import * as kit from "ckb-session-kit";
 
 afterEach(() => {
@@ -113,5 +117,43 @@ describe("examples/node-quickstart.ts committed()", () => {
 
   it("gives up after the timeout", async () => {
     await expect(committed(answering(["pending"]), hash, fast)).rejects.toThrow(/not committed after/);
+  });
+});
+
+// Re-review, 1 Dec (RR-L1): a bad MIN_CONFIRMATIONS stops the server at start, with a clear message.
+describe("examples/paywall-server.ts MIN_CONFIRMATIONS", () => {
+  it("reads unset or empty as 0, and integers up to MAX_MIN_CONFIRMATIONS", () => {
+    expect(minConfirmationsFrom(undefined)).toBe(0);
+    expect(minConfirmationsFrom("")).toBe(0);
+    expect(minConfirmationsFrom("6")).toBe(6);
+    expect(minConfirmationsFrom(String(kit.MAX_MIN_CONFIRMATIONS))).toBe(kit.MAX_MIN_CONFIRMATIONS);
+  });
+
+  it.each(["-1", "1.5", "abc", "6 blocks", "0x10", "1e3", String(kit.MAX_MIN_CONFIRMATIONS + 1)])("refuses %j", (v) => {
+    expect(() => minConfirmationsFrom(v)).toThrow(/MIN_CONFIRMATIONS must be an integer from 0 to/);
+  });
+});
+
+// Re-review, 1 Dec (RR-L2): the examples run main() when started directly, also through a junction or symlink.
+describe("the examples' main guard", () => {
+  const dir = fileURLToPath(new URL(".", import.meta.url));
+  it.each([
+    ["paywall-server.ts", serverIsMain],
+    ["node-quickstart.ts", quickstartIsMain],
+  ] as const)("%s: true for its own path, directly or through a linked folder; false otherwise", (file, isMain) => {
+    const url = pathToFileURL(join(dir, file)).href;
+    expect(isMain(url, join(dir, file))).toBe(true);
+    expect(isMain(url, join(dir, "examples.test.ts"))).toBe(false);
+    expect(isMain(url, undefined)).toBe(false);
+    expect(isMain(url, join(dir, "no-such-file.ts"))).toBe(false);
+    const tmp = mkdtempSync(join(tmpdir(), "sk-examples-"));
+    try {
+      const link = join(tmp, "linked");
+      symlinkSync(dir, link, "junction"); // a junction on Windows, a symlink elsewhere
+      expect(isMain(url, join(link, file))).toBe(true);
+      expect(isMain(pathToFileURL(join(link, file)).href, join(dir, file))).toBe(true);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
