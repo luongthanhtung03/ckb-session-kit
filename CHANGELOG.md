@@ -3,6 +3,50 @@
 This project follows [semantic versioning](https://semver.org/). The session lock is
 deployed on CKB **testnet only**; there is no mainnet deployment yet.
 
+## Unreleased (minor: 2.5.0)
+
+Library only: the session lock is unchanged (same code hash, no redeployment).
+No export changes its signature. Minor because `SessionBalanceReason` gains a
+value (`"fee-busy"`): a `switch` over it that must be exhaustive needs a case.
+From the review of 1 Dec (drafts: review-sk-subscriptions-1dec).
+
+### Added
+- `SessionBalanceReason` `"fee-busy"`: a subscription charge found every fee
+  cell of the charger it checked spent by another charge in the node's pool.
+  Nothing was sent; `chargeSubscription` retries it like `"payout-busy"`.
+
+### Fixed
+- `chargeSubscription` picks the charger's fee cell against the node's pool
+  (as `pickPayoutCell` does for payout cells) and never one a rejection named.
+  It used to pick at random from the indexer, and the retry clears CCC's cache,
+  the only thing that hid the client's own pending spend, so two charges in one
+  block over one fee cell failed every attempt (LM1).
+- `chargesLeft` (`verifySubscription`, `subscriptionStatus`) was one too few for
+  a balance that is an exact multiple of a price of 153 CKB or more: the last
+  charge takes the whole balance. The docs no longer say the last 153 CKB can be
+  charged: the library never makes a partial charge; they come back on cancel (L1).
+- `openSubscription` without `account` could build an opening with no input
+  under the subscriber's own lock (CCC may fill it from the signer's
+  anyone-can-pay address or an EVM wallet's PW-Lock), which `verifySubscription`
+  then refused although the first price was paid. With or without `account`, one
+  plain cell of the subscriber's own address is now added, or it throws
+  `SessionBalanceError` `"no-owner-cell"` before signing; with `account` that
+  replaces the old error without a reason (L4).
+- `verifyAccess` counts only plain (untyped) cells toward a CKB price, as
+  `paymentOf` has since 26 Oct and as API.md said (L6).
+- `examples/paywall-server.ts`: body capped at 16 KiB, 400 only for a proof of
+  the wrong shape, 503 with `retry` when the chain cannot be asked,
+  `minConfirmations` passed (`MIN_CONFIRMATIONS`). `examples/node-quickstart.ts`
+  stops waiting on a rejected or dropped transaction, and after a timeout (L5).
+
+### Documented
+- `subscriptionStatus` without a database grants by subscriber lock, not by
+  account: a subscriber who cancels and opens again under another account is
+  active under both proofs. Mitigations in API.md (L2).
+- `cancelSubscription` returns once the node takes the sweep; wait for the
+  commit and call again (`nothingFound`) to confirm (L3).
+- The rate limit is at most once per period per cell; the library keeps one.
+
 ## 2.4.1 (2026-11-28)
 
 Library only: the session lock is unchanged (same code hash, no redeployment).
