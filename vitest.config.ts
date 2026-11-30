@@ -7,7 +7,7 @@ export default defineConfig({
   test: {
     globalSetup: ["test/setup-debugger.ts"],
     setupFiles: ["test/setup-no-network.ts"],
-    include: ["test/**/*.test.ts", "demo/app/**/*.test.ts"],
+    include: ["test/**/*.test.ts", "demo/app/**/*.test.ts", "examples/**/*.test.ts"],
     testTimeout: 60_000,
   },
 });

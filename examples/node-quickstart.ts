@@ -9,6 +9,7 @@
  * pay into an anyone-can-pay cell with `topUp: true` (see paywall-server.ts).
  */
 import { ccc } from "@ckb-ccc/core";
+import { pathToFileURL } from "node:url";
 import {
   closeSession,
   createSession,
@@ -20,8 +21,30 @@ import {
 
 const CKB = 100_000_000n;
 
-async function committed(client: ccc.Client, hash: ccc.Hex): Promise<void> {
-  while ((await client.getTransaction(hash))?.status !== "committed") await new Promise((r) => setTimeout(r, 4000));
+/**
+ * Waits until `hash` is committed. Asks the node itself (`getTransactionNoCache`):
+ * CCC's cache would answer "sent" for ever for a transaction the node dropped.
+ * Throws once the node says it is rejected, has not known it for `unknownMs`
+ * (dropped, or replaced), or after `timeoutMs` in all.
+ */
+export async function committed(
+  client: ccc.Client,
+  hash: ccc.Hex,
+  { timeoutMs = 180_000, unknownMs = 30_000, intervalMs = 4000 } = {},
+): Promise<void> {
+  const start = Date.now();
+  let unknownSince: number | undefined;
+  for (;;) {
+    const status = (await client.getTransactionNoCache(hash))?.status ?? "unknown";
+    if (status === "committed") return;
+    if (status === "rejected") throw new Error(`${hash} was rejected by the node`);
+    // Unknown just after a send can be a node that has not seen it yet; for long, it is gone.
+    if (status === "unknown") unknownSince ??= Date.now();
+    else unknownSince = undefined;
+    if (unknownSince !== undefined && Date.now() - unknownSince >= unknownMs) throw new Error(`${hash} is unknown to the node: dropped or replaced`);
+    if (Date.now() - start >= timeoutMs) throw new Error(`${hash} not committed after ${timeoutMs / 1000} s (last status: ${status})`);
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
 }
 
 async function main(): Promise<void> {
@@ -58,7 +81,9 @@ async function main(): Promise<void> {
   console.log(`closed   sweep ${sweepTx} · key cell ${keyTx ?? keyError}`);
 }
 
-main().catch((e) => {
-  console.error(e);
-  process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });
+}
