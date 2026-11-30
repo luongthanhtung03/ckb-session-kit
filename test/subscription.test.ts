@@ -458,7 +458,7 @@ describe("chargeSubscription", () => {
   // Review, 28 Oct: charges at once (many subscriptions, one charger) must not all pick the first fee cell.
   it("pays the fee from a random one of the charger's cells", async () => {
     vi.spyOn(ccc.Transaction.prototype, "completeFeeChangeToOutput").mockResolvedValue([0, true] as never);
-    vi.spyOn(Math, "random").mockReturnValue(0.99);
+    vi.spyOn(Math, "random").mockReturnValue(0); // the shuffle (pickFreeCell, 1 Dec) then puts the last cell first
     const { client: c0 } = fakeClient([]);
     const r = await roles(c0);
     const small = cellOf(r.chargerLock, 61n * CKB); // at the floor: cannot pay a fee
