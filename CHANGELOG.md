@@ -36,8 +36,12 @@ From the review of 1 Dec (drafts: review-sk-subscriptions-1dec).
   `paymentOf` has since 26 Oct and as API.md said (L6).
 - `examples/paywall-server.ts`: body capped at 16 KiB, 400 only for a proof of
   the wrong shape, 503 with `retry` when the chain cannot be asked,
-  `minConfirmations` passed (`MIN_CONFIRMATIONS`). `examples/node-quickstart.ts`
-  stops waiting on a rejected or dropped transaction, and after a timeout (L5).
+  `minConfirmations` passed (`MIN_CONFIRMATIONS`, checked at start: an integer
+  from 0 to `MAX_MIN_CONFIRMATIONS`). `examples/node-quickstart.ts` stops waiting
+  on a rejected or dropped transaction, and after a timeout. Both run `main()`
+  when started directly, also through a symlink or junction (L5).
+- Demo charge route: `"fee-busy"` is answered 503 with `retry`, like
+  `"payout-busy"` (nothing was sent).
 
 ### Documented
 - `subscriptionStatus` without a database grants by subscriber lock, not by
