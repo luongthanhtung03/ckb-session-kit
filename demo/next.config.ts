@@ -16,7 +16,7 @@ const enforced = [
 ];
 
 // Reported, not enforced: the full policy. Hosts are the ones the browser talks to:
-// CCC's ClientPublicTestnet RPC (WebSocket first, HTTP fallbacks) and the COTA
+// the public testnet nodes over HTTPS (app/nodes.ts: no WebSocket) and the COTA
 // aggregator JoyID's signer reads. Wallets themselves are popups (JoyID) or browser
 // extensions, which a page's CSP does not govern. Next.js prerenders these pages
 // with inline bootstrap scripts, so script-src 'self' alone would block them;
@@ -28,7 +28,7 @@ const full = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
   "font-src 'self'",
-  "connect-src 'self' https://testnet.ckb.dev wss://testnet.ckb.dev https://testnet.ckbapp.dev https://cota.nervina.dev",
+  "connect-src 'self' https://testnet.ckb.dev https://testnet.ckbapp.dev https://cota.nervina.dev",
   ...enforced,
 ];
 

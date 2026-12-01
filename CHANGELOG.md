@@ -3,6 +3,21 @@
 This project follows [semantic versioning](https://semver.org/). The session lock is
 deployed on CKB **testnet only**; there is no mainnet deployment yet.
 
+## Unreleased
+
+Demo only: the package (`src/`, `dist/`) and the session lock are unchanged, so
+this needs no npm release. The demo on Vercel builds from the repository.
+
+### Fixed
+- The demo's wallet client asks `https://testnet.ckb.dev/`, then
+  `https://testnet.ckbapp.dev/`, over HTTPS only (`demo/app/nodes.ts`), with
+  CCC's 30 s timeout per node. CCC's default in a browser asks
+  `wss://testnet.ckb.dev/ws` first; when that handshake stalled, a page waited
+  up to about 20 s for the testnet tip and Chrome logged "WebSocket connection
+  to 'wss://testnet.ckb.dev/ws' failed", which failed the e2e smoke on 1 Dec
+  (/read and /tokens, passed on rerun). The report-only CSP no longer lists
+  `wss://testnet.ckb.dev`. The API routes' server-side clients are unchanged.
+
 ## 2.5.0 (2026-12-01)
 
 Library only: the session lock is unchanged (same code hash, no redeployment).
