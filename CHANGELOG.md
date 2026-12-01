@@ -3,12 +3,12 @@
 This project follows [semantic versioning](https://semver.org/). The session lock is
 deployed on CKB **testnet only**; there is no mainnet deployment yet.
 
-## Unreleased (minor: 2.5.0)
+## 2.5.0 (2026-12-01)
 
 Library only: the session lock is unchanged (same code hash, no redeployment).
 No export changes its signature. Minor because `SessionBalanceReason` gains a
 value (`"fee-busy"`): a `switch` over it that must be exhaustive needs a case.
-From the review of 1 Dec (drafts: review-sk-subscriptions-1dec).
+From a review of the subscription and paywall code on 1 Dec.
 
 ### Added
 - `SessionBalanceReason` `"fee-busy"`: a subscription charge found every fee
