@@ -24,7 +24,8 @@ The code below follows PR #14 at commit
 written against ckb-session-kit 2.2.0. The snippets here use the 2.3.0 API
 (every 2.2.0 export keeps its signature; 2.3.0 adds reason codes to the
 errors, used in [step 6](#6-tell-refusals-apart-by-reason-code)). They are
-shortened from the PR but typecheck against the 2.3.0 exports. App-specific
+shortened from the PR, and `test/docs.test.ts` type-checks them against the
+current exports (2.5.0: no signature they use has changed since 2.3.0). App-specific
 names (`PLEDGE_CELL_OVERHEAD`, `CONTRACTS`, `toast`, the page's transaction
 builder) are CrowdCell's own.
 
