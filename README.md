@@ -139,6 +139,12 @@ are then signed by a key held only in the browser, with **no wallet popup**, and
 network enforces the limits. The wallet signs **once more** to close the session and
 take everything back.
 
+The pages read and send through `https://testnet.ckb.dev/`, then
+`https://testnet.ckbapp.dev/`, over HTTPS only, with CCC's 30 s timeout per node
+(`demo/app/nodes.ts`). testnet.ckb.dev is first because it is one node and shows
+a just-spent input as spent at once; testnet.ckbapp.dev balances over two. The
+API routes use CCC's default `ClientPublicTestnet`.
+
 New here? [`docs/WALKTHROUGH.md`](docs/WALKTHROUGH.md) tours every demo page on
 testnet in about fifteen minutes, with one wallet.
 
