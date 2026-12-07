@@ -77,6 +77,31 @@
 //! passed (`since` is a lower bound) but never that it has not. Expiry is
 //! enforced off-chain; the owner can revoke on-chain at any moment, and the
 //! cell's balance caps the total at risk.
+//!
+//! What it can do instead (docs/design/deadline-revoke.md): args 8 bytes longer
+//! (88, 120, 136 or 168) carry a **deadline** D, stored as the exact absolute
+//! `since` a return must carry (RFC 0017: flags in the top byte, value in the low
+//! 56 bits; block number or timestamp in seconds, never epoch). After D anyone,
+//! with no signature, may send the session's cells back to the owner:
+//!
+//! * **Return mode.** Neither the owner nor the key has an input, and the
+//!   deadline is well formed (absolute, block or timestamp metric, reserved bits
+//!   zero, value non-zero, a timestamp at most 2^35 s). Then:
+//!   - R1: every input of the transaction is in this script group (error 22);
+//!   - R2: every input carries a since with D's exact flag byte and a value of at
+//!     least D's (error 21): consensus has then checked that D has passed;
+//!   - R4: group inputs carry no type (token session: none or the token, with at
+//!     least 16 data bytes) (errors 18, 19, 15 on overflow);
+//!   - R3: exactly one output, under `owner_lock_hash`, untyped with empty data,
+//!     or in a token session typed with the token and exactly 16 data bytes
+//!     holding at least the group's tokens (untyped allowed only when the group
+//!     holds none) (error 23);
+//!   - R5: inputs minus the output's capacity is at most `REVOKE_FEE_CAP`
+//!     (error 24).
+//!
+//! Owner mode keeps priority and session mode is unchanged, before and after D.
+//! The deadline field is read by length only: a malformed one disables return
+//! mode (error 11) and nothing else, so it can never stop an owner sweep.
 
 #![no_std]
 #![no_main]
@@ -120,6 +145,10 @@ enum Error {
     TypedCell = 18,
     TokenData = 19,
     TokenOutflowExceeded = 20,
+    DeadlineNotReached = 21,
+    ReturnForeignInput = 22,
+    ReturnBadOutput = 23,
+    ReturnFeeExceeded = 24,
 }
 
 impl From<SysError> for Error {
@@ -145,14 +174,23 @@ struct Args {
     min_interval: u64,
     token: Option<Token>,
     recipient_lock_hash: Option<[u8; 32]>,
+    /// The last 8 bytes of an 88/120/136/168-byte layout, unchecked: only its
+    /// length is part of parsing, so a malformed deadline can never fail here
+    /// (this runs before the owner-mode return).
+    deadline: Option<u64>,
 }
 
 fn parse_args(raw: &[u8]) -> Result<Args, Error> {
-    let (token, recipient_at) = match raw.len() {
-        80 => (false, None),
-        112 => (false, Some(80)),
-        128 => (true, None),
-        160 => (true, Some(128)),
+    // Each layout may carry 8 more bytes at the end: the deadline.
+    let (token, recipient_at, deadline_at) = match raw.len() {
+        80 => (false, None, None),
+        88 => (false, None, Some(80)),
+        112 => (false, Some(80), None),
+        120 => (false, Some(80), Some(112)),
+        128 => (true, None, None),
+        136 => (true, None, Some(128)),
+        160 => (true, Some(128), None),
+        168 => (true, Some(128), Some(160)),
         _ => return Err(Error::BadArgs),
     };
     let hash = |at: usize| -> [u8; 32] { raw[at..at + 32].try_into().unwrap() };
@@ -167,6 +205,7 @@ fn parse_args(raw: &[u8]) -> Result<Args, Error> {
             max_per_tx: u128::from_le_bytes(raw[112..128].try_into().unwrap()),
         }),
         recipient_lock_hash: recipient_at.map(hash),
+        deadline: deadline_at.map(u64_at),
     })
 }
 
@@ -265,51 +304,47 @@ fn each<T>(
 const SINCE_FLAGS_MASK: u64 = 0b111 << 61;
 const SINCE_RELATIVE_BLOCKS: u64 = 0b100 << 61;
 const SINCE_VALUE_MASK: u64 = (1 << 56) - 1;
+const SINCE_RELATIVE: u64 = 1 << 63;
+const SINCE_METRIC_MASK: u64 = 0b11 << 61;
+const SINCE_METRIC_BLOCK: u64 = 0b00 << 61;
+const SINCE_METRIC_TIMESTAMP: u64 = 0b10 << 61;
+const SINCE_RESERVED_MASK: u64 = 0b11111 << 56;
+/// A timestamp since is in seconds and the node multiplies it by 1000: above
+/// this (year ~3058) it is either milliseconds written as seconds or a value the
+/// node's `checked_mul` refuses. Either way never reachable: not well formed.
+const MAX_DEADLINE_SECONDS: u64 = 1 << 35;
 
-fn program_entry() -> i8 {
-    match run() {
-        Ok(()) => 0,
-        Err(e) => e as i8,
+/// Most shannons a return may leave to the miner (0.001 CKB), per transaction.
+const REVOKE_FEE_CAP: u64 = 100_000;
+
+/// Whether `d` is a deadline return mode may use: absolute, block number or
+/// timestamp metric (never epoch), reserved bits zero, value non-zero, and a
+/// timestamp of at most 2^35 seconds. Anything else disables return mode only.
+fn deadline_well_formed(d: u64) -> bool {
+    let value = d & SINCE_VALUE_MASK;
+    if d & SINCE_RELATIVE != 0 || d & SINCE_RESERVED_MASK != 0 || value == 0 {
+        return false;
+    }
+    match d & SINCE_METRIC_MASK {
+        SINCE_METRIC_BLOCK => true,
+        SINCE_METRIC_TIMESTAMP => value <= MAX_DEADLINE_SECONDS,
+        _ => false, // epoch (01) and the invalid metric (11)
     }
 }
 
-fn run() -> Result<(), Error> {
-    // A Script with 160-byte args is 213 bytes; anything that does not fit is not ours.
-    let mut script = [0u8; 256];
-    let len = match syscalls::load_script(&mut script, 0) {
-        Ok(n) => n,
-        Err(SysError::LengthNotEnough(_)) => return Err(Error::BadArgs),
-        Err(e) => return Err(e.into()),
-    };
-    let args = parse_args(script_args(&script[..len])?)?;
-
-    let mut owner_present = false;
-    let mut session_present = false;
-    let mut key_in: u64 = 0;
-    each(
-        |i| lock_hash(i, Source::Input),
-        |i, lock| {
-            owner_present |= lock == args.owner_lock_hash;
-            if lock == args.session_lock_hash {
-                session_present = true;
-                if args.recipient_lock_hash.is_some() {
-                    // Saturating: this runs before the owner-mode return, which nothing may fail.
-                    key_in = key_in.saturating_add(capacity(i, Source::Input)?);
-                }
-            }
-            Ok(())
-        },
-    )?;
-    if owner_present {
-        return Ok(()); // owner mode: the owner's own lock has authorised everything
+/// Bytes of cell data, without reading more than nothing.
+fn data_len(index: usize, source: Source) -> Result<usize, SysError> {
+    let mut buf = [0u8; 0];
+    match syscalls::load_cell_data(&mut buf, 0, index, source) {
+        Ok(n) => Ok(n),
+        Err(SysError::LengthNotEnough(n)) => Ok(n),
+        Err(e) => Err(e),
     }
-    if !session_present {
-        return Err(Error::NotAuthorized);
-    }
+}
 
-    // Session mode from here on.
-
-    // Tokens entering from this group (rule 6); with no token, rule 5 refuses any type.
+/// Rule 5 (and R4) over this group's inputs: no type, or in a token session none
+/// but the token with at least 16 data bytes. Returns the group's token total.
+fn group_tokens(args: &Args) -> Result<u128, Error> {
     let mut token_in: u128 = 0;
     match &args.token {
         None => each(
@@ -329,6 +364,128 @@ fn run() -> Result<(), Error> {
             },
         )?,
     }
+    Ok(token_in)
+}
+
+/// Return mode: no owner and no key input, a well-formed deadline `d` in args.
+/// Rules R1-R5 of docs/design/deadline-revoke.md.
+fn return_mode(args: &Args, d: u64, inputs: usize) -> Result<(), Error> {
+    // R1 and R2 in one pass over the group; R1's error comes first.
+    let mut group = 0usize;
+    let mut reached = true;
+    each(
+        |i| since(i, Source::GroupInput),
+        |_, s| {
+            group += 1;
+            // Same flag byte as D (so absolute, same metric, reserved zero), value at least D's.
+            reached &= s >> 56 == d >> 56 && s & SINCE_VALUE_MASK >= d & SINCE_VALUE_MASK;
+            Ok(())
+        },
+    )?;
+    if group != inputs {
+        return Err(Error::ReturnForeignInput); // R1
+    }
+    if !reached {
+        return Err(Error::DeadlineNotReached); // R2
+    }
+
+    // R4: the group's cells carry nothing foreign; their token total.
+    let tokens = group_tokens(args)?;
+
+    // R5 input side: the group's capacity, checked.
+    let mut spent: u64 = 0;
+    each(
+        |i| capacity(i, Source::GroupInput),
+        |_, c| {
+            spent = spent.checked_add(c).ok_or(Error::CapacityOverflow)?;
+            Ok(())
+        },
+    )?;
+
+    // R3: exactly one output, the owner's, holding nothing a stranger chose.
+    let lock = match lock_hash(0, Source::Output) {
+        Ok(l) => l,
+        Err(SysError::IndexOutOfBound) => return Err(Error::ReturnBadOutput),
+        Err(e) => return Err(e.into()),
+    };
+    match lock_hash(1, Source::Output) {
+        Ok(_) => return Err(Error::ReturnBadOutput),
+        Err(SysError::IndexOutOfBound) => {}
+        Err(e) => return Err(e.into()),
+    }
+    if lock != args.owner_lock_hash {
+        return Err(Error::ReturnBadOutput);
+    }
+    let plain_ok = || -> Result<bool, Error> { Ok(!has_type(0, Source::Output)? && data_len(0, Source::Output)? == 0) };
+    let output_ok = match &args.token {
+        None => plain_ok()?,
+        Some(token) => match held(token, 0, Source::Output)? {
+            Held::Untyped => tokens == 0 && data_len(0, Source::Output)? == 0,
+            Held::Token { amount: Some(a), len: 16 } => a >= tokens,
+            Held::Token { .. } | Held::Other => false,
+        },
+    };
+    if !output_ok {
+        return Err(Error::ReturnBadOutput);
+    }
+
+    // R5: the fee. Outputs above inputs cannot occur on chain (R1: all inputs are ours).
+    if spent.saturating_sub(capacity(0, Source::Output)?) > REVOKE_FEE_CAP {
+        return Err(Error::ReturnFeeExceeded);
+    }
+    Ok(())
+}
+
+fn program_entry() -> i8 {
+    match run() {
+        Ok(()) => 0,
+        Err(e) => e as i8,
+    }
+}
+
+fn run() -> Result<(), Error> {
+    // A Script with 168-byte args is 221 bytes; anything that does not fit is not ours.
+    let mut script = [0u8; 256];
+    let len = match syscalls::load_script(&mut script, 0) {
+        Ok(n) => n,
+        Err(SysError::LengthNotEnough(_)) => return Err(Error::BadArgs),
+        Err(e) => return Err(e.into()),
+    };
+    let args = parse_args(script_args(&script[..len])?)?;
+
+    let mut owner_present = false;
+    let mut session_present = false;
+    let mut key_in: u64 = 0;
+    let mut inputs: usize = 0;
+    each(
+        |i| lock_hash(i, Source::Input),
+        |i, lock| {
+            inputs = i + 1;
+            owner_present |= lock == args.owner_lock_hash;
+            if lock == args.session_lock_hash {
+                session_present = true;
+                if args.recipient_lock_hash.is_some() {
+                    // Saturating: this runs before the owner-mode return, which nothing may fail.
+                    key_in = key_in.saturating_add(capacity(i, Source::Input)?);
+                }
+            }
+            Ok(())
+        },
+    )?;
+    if owner_present {
+        return Ok(()); // owner mode: the owner's own lock has authorised everything
+    }
+    if !session_present {
+        // Neither owner nor key: only a well-formed deadline can authorise, and
+        // only a return to the owner.
+        let d = args.deadline.filter(|d| deadline_well_formed(*d)).ok_or(Error::NotAuthorized)?;
+        return return_mode(&args, d, inputs);
+    }
+
+    // Session mode from here on. No rule below reads the deadline.
+
+    // Tokens entering from this group (rule 6); with no token, rule 5 refuses any type.
+    let token_in = group_tokens(&args)?;
 
     if args.min_interval > 0 {
         each(

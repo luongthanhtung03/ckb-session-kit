@@ -13,9 +13,41 @@
 import { ccc } from "@ckb-ccc/core";
 import { DEFAULT_SCRIPT_ALWAYS_SUCCESS, Resource, Verifier } from "ckb-testtool";
 import { existsSync, readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
+import { DEPLOYED_BINARY, NEW_BINARY, REQUIRE } from "./fixtures/lock-binaries.js";
 
-const BINARY = "contracts/session-lock/target/riscv64imac-unknown-none-elf/release/session-lock";
+/**
+ * The whole suite runs once per variant (deadline revoke, docs/design/deadline-revoke.md):
+ * the deployed binary; the new binary on the same 80/112/128/160-byte args (must behave
+ * exactly the same); and the new binary with 8 deadline bytes appended to every session's
+ * args (88/120/136/168), malformed (return mode disabled: every expectation unchanged) and
+ * well formed (a block deadline no input's since reaches: where a test expects 11, "no owner
+ * and no key", the new binary enters return mode and must refuse with 21 or 22 instead;
+ * every other expectation is unchanged, since return mode never runs with the owner or the
+ * key present).
+ */
+interface Variant {
+  name: string;
+  binary: string | undefined;
+  /** 16 hex digits (no 0x) appended to every session's args. */
+  deadline?: string;
+  /** The deadline is well formed: "no owner, no key" is return mode, not 11. */
+  returnMode?: boolean;
+}
+const leHex = (v: bigint) => {
+  const b = new Uint8Array(8);
+  new DataView(b.buffer).setBigUint64(0, v, true);
+  return ccc.hexFrom(b).slice(2);
+};
+const VARIANTS: Variant[] = [
+  { name: "deployed binary", binary: DEPLOYED_BINARY },
+  { name: "new binary, legacy args", binary: NEW_BINARY },
+  { name: "new binary, malformed deadline (zero)", binary: NEW_BINARY, deadline: leHex(0n) },
+  { name: "new binary, malformed deadline (epoch)", binary: NEW_BINARY, deadline: leHex((1n << 61n) | 1000n) },
+  { name: "new binary, block deadline 2^56-1", binary: NEW_BINARY, deadline: leHex((1n << 56n) - 1n), returnMode: true },
+];
+let variant: Variant = VARIANTS[0];
+const BINARY_PATH = () => variant.binary!;
 
 /** Error codes from contracts/session-lock/src/main.rs. */
 const E = {
@@ -30,6 +62,8 @@ const E = {
   TYPED_CELL: 18,
   TOKEN_DATA: 19,
   TOKEN_OUTFLOW_EXCEEDED: 20,
+  DEADLINE_NOT_REACHED: 21,
+  RETURN_FOREIGN_INPUT: 22,
 } as const;
 
 const CKB = 100_000_000n;
@@ -137,7 +171,7 @@ function build(scope: Scope, inputs: Cell[], outputs: Cell[], opts: Options = {}
   const tx = ccc.Transaction.default() as unknown as TtTransaction;
 
   const always = resource.deployCell(ccc.hexFrom(readFileSync(DEFAULT_SCRIPT_ALWAYS_SUCCESS)), tx, false);
-  const sessionCode = resource.deployCell(ccc.hexFrom(readFileSync(BINARY)), tx, false);
+  const sessionCode = resource.deployCell(ccc.hexFrom(readFileSync(BINARY_PATH())), tx, false);
   const plain = (args: string) => ccc.Script.from({ codeHash: always.codeHash, hashType: always.hashType, args });
 
   const owner = plain("0x01");
@@ -160,7 +194,8 @@ function build(scope: Scope, inputs: Cell[], outputs: Cell[], opts: Options = {}
     u64le(sc.maxPerTx) +
     u64le(sc.minInterval ?? 0n) +
     (sc.tokenMaxPerTx !== undefined ? tokenType.hash().slice(2) + u128le(sc.tokenMaxPerTx) : "") +
-    (sc.recipient ? (opts.recipientIsKey ? key : recipient).hash().slice(2) : "");
+    (sc.recipient ? (opts.recipientIsKey ? key : recipient).hash().slice(2) : "") +
+    (variant.deadline ?? "");
   const args = argsOverride ?? argsOf(scope, (opts.ownerIsKey ? key : owner).hash());
   const session = ccc.Script.from({ codeHash: sessionCode.codeHash, hashType: sessionCode.hashType, args });
   // Same code, different scope: a different script group the test must not confuse.
@@ -229,19 +264,47 @@ const ok = async (...a: Parameters<typeof build>) => {
   const { verifier } = build(...a);
   return verifier.verifySuccess();
 };
+/** Asserts the group `codeHash` fails with `code`, mapped for the variant (see `Variant`). */
+async function expectFailure(verifier: ReturnType<typeof build>["verifier"], code: number, codeHash: ccc.Hex) {
+  if (code === E.NOT_AUTHORIZED && variant.returnMode) {
+    const results = await verifier.verify({ codeHash });
+    expect(results.length).toBeGreaterThan(0);
+    for (const r of results) {
+      const m = (r.stdout + r.stderr).match(/Run result: (-?\d+)/);
+      expect([E.DEADLINE_NOT_REACHED, E.RETURN_FOREIGN_INPUT]).toContain(m ? Number(m[1]) : r.status);
+    }
+    return;
+  }
+  await verifier.verifyFailure(code, false, { codeHash });
+}
 const fails = async (code: number, ...a: Parameters<typeof build>) => {
   const { verifier, sessionScriptHash } = build(...a);
-  await verifier.verifyFailure(code, false, { codeHash: sessionScriptHash });
+  await expectFailure(verifier, code, sessionScriptHash);
 };
 
 const scope100: Scope = { maxPerTx: 100n * CKB };
 const KEY_CELL: Cell = { lock: "key", capacity: 61n * CKB };
 
 // Skipped only where the contract has not been built; CI sets REQUIRE_LOCK_TESTS so
-// a missing binary fails there instead of passing silently.
-const skip = !existsSync(BINARY) && !process.env.REQUIRE_LOCK_TESTS;
+// a missing binary fails there instead of passing silently (one of the two suffices:
+// CI builds the current source, which is the new binary).
+it.runIf(REQUIRE)("a session-lock binary is present", () => {
+  expect(DEPLOYED_BINARY ?? NEW_BINARY).toBeDefined();
+});
 
-describe.skipIf(skip)("session lock", () => {
+for (const v of VARIANTS) {
+  describe.skipIf(!v.binary)(`session lock [${v.name}]`, () => {
+    beforeAll(() => {
+      variant = v;
+    });
+    it("runs this variant", () => {
+      expect(variant).toBe(v);
+    });
+    suite();
+  });
+}
+
+function suite() {
   describe("authorisation", () => {
     it("rejects a spend with neither the owner nor the session key present", async () => {
       await fails(E.NOT_AUTHORIZED, scope100, [{ lock: "session", capacity: 500n * CKB }], [
@@ -954,7 +1017,7 @@ describe.skipIf(skip)("session lock", () => {
     };
     const failsGroup = async (group: LockName, code: number, ...a: Parameters<typeof build>) => {
       const { verifier, hashes } = build(...a);
-      await verifier.verifyFailure(code, false, { codeHash: hashes[group] });
+      await expectFailure(verifier, code, hashes[group]);
     };
     const scoped: Scope = { ...scope100, recipient: true };
     const S = (capacity: bigint, since?: bigint): Cell => ({ lock: "session", capacity, since });
@@ -1255,8 +1318,8 @@ describe.skipIf(skip)("session lock", () => {
     const both = (...a: Parameters<typeof build>) => {
       const { verifier, hashes } = build(...a);
       return {
-        session: { ok: () => verifier.verifySuccess(false, { codeHash: hashes.session }), fails: (code: number) => verifier.verifyFailure(code, false, { codeHash: hashes.session }) },
-        sibling: { ok: () => verifier.verifySuccess(false, { codeHash: hashes.sibling }), fails: (code: number) => verifier.verifyFailure(code, false, { codeHash: hashes.sibling }) },
+        session: { ok: () => verifier.verifySuccess(false, { codeHash: hashes.session }), fails: (code: number) => expectFailure(verifier, code, hashes.session) },
+        sibling: { ok: () => verifier.verifySuccess(false, { codeHash: hashes.sibling }), fails: (code: number) => expectFailure(verifier, code, hashes.sibling) },
       };
     };
     const S = (capacity: bigint, since?: bigint): Cell => ({ lock: "session", capacity, since });
@@ -1520,4 +1583,4 @@ describe.skipIf(skip)("session lock", () => {
       });
     });
   });
-});
+}
