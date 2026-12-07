@@ -344,7 +344,8 @@ const payoutBusy = () =>
  * - `avoid` (out points a node rejection named as spent) left out;
  * - the first `MAX_POOL_CHECKS` asked at once whether a transaction in the
  *   node's pool spends them (`get_live_cell` with `include_tx_pool`: a cell a
- *   pool transaction consumes is dead); the first free one is taken.
+ *   pool transaction consumes reads "unknown", not "live"); the first free one
+ *   is taken.
  *
  * If the node cannot be asked, an unchecked cell is taken (a rejected send is
  * retried). If every cell checked is spent in the pool, an unchecked one is taken
