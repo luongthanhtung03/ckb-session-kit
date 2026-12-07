@@ -1,7 +1,8 @@
 # Deadline revoke: implementation notes
 
-Status: **built and tested on branch `w11/deadline-revoke`, not deployed, not
-reviewed (8 Dec 2026).** Implements [deadline-revoke.md](deadline-revoke.md)
+Status: **built and tested on branch `w11/deadline-revoke`, not deployed (8 Dec
+2026).** An independent code review (8 Dec) found nothing in the contract; its
+three library findings (L1-L3) are fixed, see "After the code review" below. Implements [deadline-revoke.md](deadline-revoke.md)
 as revised after [deadline-revoke-review.md](deadline-revoke-review.md). This
 file lists what was built, where the code departs from the design or settles
 something the design left open, and what needs a human decision. The design's
@@ -91,12 +92,18 @@ As designed, with these points:
 5. **`closeSession`** needed no new code beyond rebuilding the lock with the
    binding's deadline. It already runs through `rebuildOnDeadInputs`: a sweep
    killed by a return is rebuilt, finds no session cells, and returns the key
-   cell. No dedicated test for this race was written (the dead-input rebuild
-   itself is covered by the existing close tests).
-6. **`recoverSessions`**: a session sweep refused for dead inputs, under
-   deadline args, is checked against the node. If every cell is gone, it counts
-   in the new `RecoverResult.returned`, not in `failed`. If some are left, they
-   are swept once. Legacy-length sessions take exactly the old path.
+   cell. `test/deadline-library.test.ts` ("closeSession racing a deadline
+   return") covers this race on a mocked node: the sweep is refused `Dead`,
+   the rebuild sends only the key return.
+6. **`recoverSessions`**: a session sweep refused `Dead` for one of the
+   session's own cells, under deadline args, is checked against the node and
+   the indexer. Each cell gone must have been spent by a committed transaction
+   (from the session lock's history, newest first, at most 256 entries) whose
+   one output is under the owner's lock. Then, if every cell is gone, the
+   session counts in the new `RecoverResult.returned`, not in `failed`; if some
+   are left, they are swept once. Anything else (`Unknown`, a key spend, a
+   spend not indexed yet) fails the session, as before this branch.
+   Legacy-length sessions take exactly the old path.
 7. **`sweepable`** keeps deadline lengths only for a deployment whose code hash
    is on `DEADLINE_CAPABLE_BINARIES` (and not `type`). The design's table says
    "deadline lengths included". Under any other binary, a planted 88-byte cell
@@ -131,7 +138,7 @@ open. None is final until the maintainer settles it.
 | 2 | Epoch metric | refused (malformed: return path disabled) |
 | 3 | Batching sessions | none: R1, one session per return |
 | 4 | `openSession` default | off unless `deadline` is given |
-| 5 | Deadline in `openSubscription` | **not offered**. Reading paths (`verifySubscription`, payment check, `subscriptionLock`, status) accept 120/168-byte subscriptions, as the design's decoder table asks |
+| 5 | Deadline in `openSubscription` | **not offered**. Reading paths (`verifySubscription`, payment check, `subscriptionLock`, status) accept 120/168-byte subscriptions, as the design's decoder table asks, but only under a deployment whose binary parses them (`deadlineLengthsParse`) |
 | 6 | Who runs a keeper for the demo | only `examples/keeper.ts`; the demo is unchanged |
 | 7 | Minimum `minInterval` with a deadline | 24 (`DEADLINE_MIN_INTERVAL`) |
 | 8 | `hash_type: "type"` deployments | refused for deadlines |
@@ -171,6 +178,31 @@ open. None is final until the maintainer settles it.
   plan proposes. The mixed-group property is covered by the deadline fuzz
   (sibling sessions, foreign inputs, key and owner present) and by the explicit
   A1 cases. Adding return-mode groups there remains possible.
+
+## After the code review (8 Dec)
+
+The independent review (8 Dec, kept outside the repository) rebuilt the contract (same `0x9007…`) and found no contract issue. Library
+fixes, each with tests that failed before the fix:
+
+- **L1** `recoverSessions` counted a session as `returned` whenever its cells
+  were dead or unknown. Now it needs `Dead` for one of its own cells plus the
+  spending transaction found with one output to the owner (point 6 above).
+- **L2** `verifySubscription`, `subscriptionStatus` and the payment check
+  accepted 120/168-byte args under any deployment. They now apply the
+  allowlist rule `findOwnedSessionCells` uses, shared as
+  `deadlineLengthsParse` (`src/deployment.ts`): under any other binary the
+  cell is frozen and reported `ok: false`, and the payment check does not
+  count it.
+- **L3** `findExpiredSessions` without `ownerLock` stopped after 1000 cells.
+  It now pages with the indexer cursor to the end (`limit` per request, 1 to
+  10 000), filters to well-formed deadline args before any other lookup, and
+  lists nothing under a non-capable binary. `findExpiredSessionsPage` gives one
+  page and the next cursor. The planted-cell limitation (cost, not blindness)
+  is in docs/API.md.
+
+Not changed: I1 (`DeadlineCapable` frozen shallowly), I2 (the contract's
+timestamp bound; it would change the binary hash), I3 (`{ block }` deadlines
+not compared with `expiresAt`), I4 (CI does not rebuild the binary it tests).
 
 ## Needs a human decision
 

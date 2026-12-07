@@ -29,8 +29,10 @@ docs/design/deadline-revoke-impl-notes.md.
   before `expiresAt`, `minInterval` under `DEADLINE_MIN_INTERVAL` = 24) and
   `"deadline-unsupported"` (a deployment `assertDeadlineCapable` does not pass,
   which today includes `TESTNET_DEPLOYMENT`).
-- `revokeExpired`, `findExpiredSessions`, `planReturns`, `deadlineState`,
-  `MAX_RETURN_INPUTS`: keeper tools; `examples/keeper.ts`.
+- `revokeExpired`, `findExpiredSessions`, `findExpiredSessionsPage` (one
+  indexer page and a cursor), `planReturns`, `deadlineState`,
+  `MAX_RETURN_INPUTS`, `EXPIRED_PAGE_DEFAULT` / `EXPIRED_PAGE_MAX`: keeper
+  tools; `examples/keeper.ts`.
 - `assertDeadlineCapable`, `DEADLINE_CAPABLE_BINARIES`, type `DeadlineCapable`;
   `sessionLockArgs` / `sessionLockScript` take `params.deadline` only with one.
 - `decodeSessionArgs` (all eight lengths, type `SessionArgs`),
@@ -42,11 +44,20 @@ docs/design/deadline-revoke-impl-notes.md.
   `SubscriptionStatus.returned`, `RecoverResult.returned`.
 
 ### Changed
-- `verifySubscription` and the payment check also accept 120/168-byte
-  subscription cells (the usual layouts plus a deadline).
+- `verifySubscription`, `subscriptionStatus` and the payment check also accept
+  120/168-byte subscription cells (the usual layouts plus a deadline), only
+  under a deployment whose binary parses them; under any other such a cell is
+  frozen and reported `ok: false`.
 - `findOwnedSessionCells` / `recoverSessions` keep deadline-length cells only
   under a deployment on `DEADLINE_CAPABLE_BINARIES`, and `recoverSessions`
-  counts a session a deadline return took first as `returned`, not `failed`.
+  counts a session a deadline return took first as `returned`, not `failed`:
+  only after a `Dead` refusal for one of its cells and with the spending
+  transaction found, its one output under the owner's lock. A key spend, an
+  unindexed spend or an `Unknown` refusal stays `failed`.
+- `findExpiredSessions` reads every cell under the search, `limit` per
+  indexer request, following the cursor (it stopped after 1000 cells, so
+  planted cells could hide real sessions), and lists nothing under a binary
+  without the return path.
 - Tests: the whole session-lock CKB-VM suite runs on the deployed binary, on
   the new binary with legacy args, and on the new binary with malformed and
   well-formed deadlines appended.
