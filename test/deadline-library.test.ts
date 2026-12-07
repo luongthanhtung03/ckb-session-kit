@@ -40,12 +40,13 @@ import {
   type SessionLockDeployment,
   type SessionLockParams,
 } from "../src/lock.js";
-import { findOwnedSessionCells, openSession, recoverSessions, sessionLockOf, type OnChainBinding } from "../src/onchain.js";
+import { closeSession, findOwnedSessionCells, keyLockOf, openSession, recoverSessions, sessionLockOf, type OnChainBinding } from "../src/onchain.js";
 import { findExpiredSessions, findExpiredSessionsPage, planReturns, revokeExpired } from "../src/revoke.js";
 import { createSession, SessionPolicyError, type Session } from "../src/session.js";
 import { deserializeSession, serializeSession } from "../src/store.js";
 import { CODE_CELL, FAKE_CODE, TEST_DEPLOYMENT } from "./fixtures/deployment.js";
 import { NEW_LOCK_CODE, Cells, fakeClient, Rng } from "./fuzz/harness.js";
+import { indexerFind } from "./fixtures/indexer.js";
 import { KEY, OWNER, TOKEN } from "./fuzz/cases.js";
 
 const CKB = 100_000_000n;
@@ -541,6 +542,60 @@ describe("findOwnedSessionCells / recoverSessions with deadline lengths", () => 
     expect(r).toMatchObject({ failed: 1 });
     expect(r.returned).toBeUndefined();
   });
+});
+
+describe("closeSession racing a deadline return (impl notes, point 5; review 8 Dec)", () => {
+  // A mocked node as in test/review-24nov.test.ts: the CCC client, fee completion and
+  // signing are real; only its RPC calls are replaced.
+  it("a sweep killed by a return that committed first is rebuilt once: no sweep, the key cell still comes back", async () => {
+    const client = new ccc.ClientPublicTestnet();
+    const owner = new ccc.SignerCkbPrivateKey(client, h("07"));
+    const session = createSession({ expiresAt: new Date(Date.now() + 3_600_000), scope: { maxPerTx: 5n * CKB } });
+    const ownerLock = (await owner.getRecommendedAddressObj()).script;
+    const binding: OnChainBinding = {
+      ownerLock: { codeHash: ownerLock.codeHash, hashType: ownerLock.hashType, args: ownerLock.args },
+      minInterval: 24n,
+      deadline: absoluteBlockSince(900n),
+    };
+    const lock = await sessionLockOf(session, client, CAPABLE, binding);
+    expect(ccc.bytesFrom(lock.args)).toHaveLength(88);
+    const keyLock = await keyLockOf(session, client);
+    const at = (txHash: ccc.Hex, index: number, out: ccc.CellOutputLike) => ccc.Cell.from({ outPoint: { txHash, index }, cellOutput: out, outputData: "0x" });
+    const sessionCell = at(h("a1"), 0, { lock, capacity: 300n * CKB });
+    const keyCell = at(h("b1"), 0, { lock: keyLock, capacity: 100n * CKB });
+    const live = [sessionCell, keyCell, at(h("d1"), 0, { lock: ownerLock, capacity: 200n * CKB })];
+    const c = client as unknown as Record<string, unknown>;
+    c.findCellsPagedNoCache = async (k: ccc.ClientIndexerSearchKeyLike) => ({ cells: [...indexerFind(live, k)], lastCursor: "0x" });
+    c.getCell = async (op: ccc.OutPointLike) => live.find((x) => x.outPoint.eq(ccc.OutPoint.from(op)))?.clone();
+    c.getCellLiveNoCache = async (op: ccc.OutPointLike) => live.find((x) => x.outPoint.eq(ccc.OutPoint.from(op)));
+    c.getTip = async () => 1000n;
+    c.getFeeRate = async () => 1000n;
+    c.getTransactionNoCache = async () => undefined;
+    const sent: ccc.Transaction[] = [];
+    const refused: ccc.Transaction[] = [];
+    c.sendTransactionNoCache = async (tx: ccc.TransactionLike) => {
+      const t = ccc.Transaction.from(tx);
+      const i = live.indexOf(sessionCell);
+      if (i >= 0 && t.inputs.some((x) => x.previousOutput.eq(sessionCell.outPoint))) {
+        // A keeper's return committed just before the owner's sweep reached the node.
+        live.splice(i, 1);
+        refused.push(t);
+        throw new Error(`TransactionFailedToResolve: Resolve failed Dead(OutPoint(${ccc.hexFrom(sessionCell.outPoint.toBytes())}))`);
+      }
+      sent.push(t);
+      return t.hash();
+    };
+    vi.spyOn(Math, "random").mockReturnValue(0); // the rebuild's back-off, at its shortest
+
+    const r = await closeSession(owner, session, CAPABLE, binding);
+    expect(refused).toHaveLength(1); // the sweep, built while the session cell was live
+    expect(r.sweepTx).toBeUndefined(); // rebuilt from live cells: nothing left to sweep
+    expect(r.keyError).toBeUndefined();
+    expect(r.keyTx).toBe(sent[0].hash());
+    expect(sent).toHaveLength(1);
+    expect(sent[0].inputs.map((x) => x.previousOutput.txHash)).toEqual([keyCell.outPoint.txHash]);
+    expect(sent[0].outputs.every((o) => o.lock.eq(ownerLock))).toBe(true);
+  }, 15_000);
 });
 
 // ---------------------------------------------------------------------------
