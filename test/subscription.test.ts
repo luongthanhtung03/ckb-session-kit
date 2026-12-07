@@ -470,6 +470,34 @@ describe("chargeSubscription", () => {
     expect(tx.inputs[tx.inputs.length - 1].previousOutput.eq(last.outPoint)).toBe(true);
   });
 
+  // Review finding 1, 7 Dec: the charger's own pending change, read by a node (behind a
+  // load-balanced URL) that does not know its transaction, is a last resort, not no-fee-cell.
+  it("pays the fee from its own pending change whose transaction the node does not know, when no other fee cell is left", async () => {
+    vi.spyOn(ccc.Transaction.prototype, "completeFeeChangeToOutput").mockResolvedValue([0, true] as never);
+    const { client: c0 } = fakeClient([]);
+    const r = await roles(c0);
+    const change = ccc.Cell.from({ outPoint: { txHash: h("fe"), index: 1 }, cellOutput: { lock: r.chargerLock, capacity: 100n * CKB }, outputData: "0x" });
+    const { client, sent } = fakeClient([cellOf(subscriptionLock(d, r.sub), 500n * CKB), cellOf(r.payToLock, 200n * CKB), change]);
+    await client.cache.markUsable(change);
+    const get = client.getTransactionNoCache.bind(client);
+    client.getTransactionNoCache = (async (hash: ccc.HexLike) => (ccc.hexFrom(hash) === h("fe") ? undefined : get(hash))) as never;
+    await chargeSubscription(new ccc.SignerCkbPrivateKey(client, keys.charger), d, r.sub, { payTo: r.payTo, topUp: true });
+    expect(sent).toHaveLength(1);
+    expect(sent[0].inputs[sent[0].inputs.length - 1].previousOutput.eq(change.outPoint)).toBe(true);
+    // A confirmed fee cell that is free goes first.
+    const confirmed = cellOf(r.chargerLock, 100n * CKB);
+    const two = fakeClient([cellOf(subscriptionLock(d, r.sub), 500n * CKB), cellOf(r.payToLock, 200n * CKB), change, confirmed]);
+    await two.client.cache.markUsable(change);
+    const get2 = two.client.getTransactionNoCache.bind(two.client);
+    two.client.getTransactionNoCache = (async (hash: ccc.HexLike) => (ccc.hexFrom(hash) === h("fe") ? undefined : get2(hash))) as never;
+    for (const x of [0, 0.99]) {
+      vi.spyOn(Math, "random").mockReturnValue(x);
+      await chargeSubscription(new ccc.SignerCkbPrivateKey(two.client, keys.charger), d, r.sub, { payTo: r.payTo, topUp: true });
+      const tx = two.sent[two.sent.length - 1];
+      expect(tx.inputs[tx.inputs.length - 1].previousOutput.eq(confirmed.outPoint)).toBe(true);
+    }
+  });
+
   it("refuses once what is left cannot cover a price and a cell", async () => {
     const { client: c0 } = fakeClient([]);
     const r = await roles(c0);

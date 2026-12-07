@@ -127,7 +127,13 @@ record the payment there, so it is never sent unrecorded.
 
 Cells that only the CCC client's cache still lists (outputs of this client's
 own earlier sends) are used only while the node still has them: once another
-tab or device has spent them, they are left out.
+tab or device has spent them, they are left out. One whose transaction the node
+does not know at all (evicted or rejected, or held by another node behind a
+load-balanced or fallback URL) can still be the recipient's cell of a top-up,
+or a charge's fee cell, as a last resort only, where the payment would
+otherwise fail `"payout-busy"`, `"no-payout-cell"`, `"fee-busy"` or
+`"no-fee-cell"` (see `pickPayoutCell`); never for the session's own cells or
+balances.
 
 With `topUp`, the recipient's cell is picked by `pickPayoutCell`: a confirmed
 cell that no transaction in the node's pool spends, at random. Readers paying
@@ -415,7 +421,7 @@ The lock scripts of the key cell and of the session cells.
 where `token` is `{ type, maxPerTx }` and `openTx` is the funding transaction's
 hash (set by `openSession`; `closeSession` reads it).
 
-### `pickPayoutCell(client, lock, cells, avoid?) → Cell | undefined`
+### `pickPayoutCell(client, lock, cells, avoid?, lastResort?) → Cell | undefined`
 How a top-up picks the recipient's anyone-can-pay cell. Confirmed cells (listed
 by the indexer) come first, then this client's own pending outputs (only CCC's
 cache lists them), each group shuffled; out points in `avoid` are left out. The
@@ -429,8 +435,17 @@ behind a load-balanced or fallback URL other than the one that took the send
 answers "unknown" for such an output whether or not it is spent; a rejected send
 is retried with that cell avoided). A confirmed cell that reads not live, or an
 own output whose transaction the node holds (pending, proposed, committed), is
-never taken. With none left, it throws
-`SessionBalanceError` `"payout-busy"` and nothing is sent.
+never taken.
+
+`lastResort` (default none): this client's own pending outputs left out of
+`cells` because the node asked about them did not know the transaction that
+made them. That transaction may have been evicted or rejected, so the output
+may never exist: one is taken only where the pick would otherwise refuse (after
+free, unaskable and unchecked cells), at random together with the own pending
+outputs above. A send built on one that does not exist is refused
+(`Unknown(OutPoint)`) and retried with that cell avoided. A top-up passes them
+itself. With none left, it throws `SessionBalanceError` `"payout-busy"` and
+nothing is sent; undefined when `cells` and `lastResort` are both empty.
 
 ### `MAX_PAYOUT_CELLS`, `MAX_POOL_CHECKS`
 64: the most cells of a recipient a top-up reads (from the first 256 listed),
@@ -677,7 +692,9 @@ built again (up to `retry.attempts`) if the node rejects it for a spent cell.
 The charger's fee cell is picked the same way: at random among those no
 transaction in the node's pool spends and no rejection named, so charges sent
 at the same moment (by one server or several, with a fresh client each) do not
-keep picking a fee cell another pending charge spends. When every fee cell
+keep picking a fee cell another pending charge spends; the charger's own
+pending change whose transaction the node does not know is taken only as a last
+resort, as in `pickPayoutCell`. When every fee cell
 checked is spent in the pool, nothing is sent and, after the last attempt, it
 throws `SessionBalanceError` `"fee-busy"`. Charges at once need one fee cell
 each, so a charger that charges many subscriptions in one block should hold as

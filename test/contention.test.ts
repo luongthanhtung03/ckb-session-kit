@@ -12,6 +12,8 @@ import { ccc } from "@ckb-ccc/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TESTNET_DEPLOYMENT as d } from "../src/lock.js";
 import {
+  cachedCells,
+  collect,
   createPayoutCells,
   DEFAULT_RETRY,
   keyLockOf,
@@ -24,6 +26,7 @@ import {
   SessionBalanceError,
   sessionLockOf,
   spendInSession,
+  withoutDeadCached,
   type OnChainBinding,
 } from "../src/onchain.js";
 import { createSession, SessionPolicyError } from "../src/session.js";
@@ -311,6 +314,156 @@ describe("this client's own pending output, read by a node that lacks its transa
     await spendInSession(p.session, p.client, d, p.binding, { to: p.to, amount: 1n * CKB, topUp: true, retry: { attempts: 1 } });
     expect(p.sent).toHaveLength(1);
     expect(p.sent[0].inputs.some((i) => i.previousOutput.eq(mine.outPoint))).toBe(true);
+  });
+});
+
+// Review finding 1 (7 Dec): withoutDeadCached drops a cached cell whose transaction the
+// node it asks does not know (audit, 31 Oct: an evicted or rejected transaction's outputs
+// never exist). Behind a load-balanced URL that node may only lack a transaction another
+// node took. The pick paths keep such a cell as a last resort only.
+describe("an own pending output the cache check's node does not know", () => {
+  /** This client's own pending output under `creator`, its transaction unknown to every node asked. */
+  async function unseenOwn(p: Awaited<ReturnType<typeof paying>>) {
+    const creator = await acpLock(p.client);
+    const mine = cell(h("d1"), 0, creator, 62n * CKB);
+    await p.client.cache.markUsable(mine);
+    return mine;
+  }
+  const refuseUnknown = (op: ccc.OutPoint) => {
+    throw new Error(`TransactionFailedToResolve: Resolve failed Unknown(OutPoint(${ccc.hexFrom(op.toBytes())}))`);
+  };
+
+  it("with no confirmed cell, a payment tops it up instead of failing no-payout-cell", async () => {
+    const p = await paying(0);
+    const mine = await unseenOwn(p);
+    await spendInSession(p.session, p.client, d, p.binding, { to: p.to, amount: 1n * CKB, topUp: true, retry: { attempts: 1 } });
+    expect(p.sent).toHaveLength(1);
+    expect(p.sent[0].inputs.some((i) => i.previousOutput.eq(mine.outPoint))).toBe(true);
+  });
+
+  it("with every confirmed cell spent in the pool, a payment tops it up instead of failing payout-busy", async () => {
+    for (const r of [0, 0.5, 0.99]) {
+      vi.spyOn(Math, "random").mockReturnValue(r);
+      const p = await paying(2);
+      for (const c of p.acpCells) p.chain.pool.add(key(c.outPoint));
+      const mine = await unseenOwn(p);
+      await spendInSession(p.session, p.client, d, p.binding, { to: p.to, amount: 1n * CKB, topUp: true, retry: { attempts: 1 } });
+      expect(p.sent).toHaveLength(1);
+      expect(p.payoutIn(p.sent[0])).toBeUndefined();
+      expect(p.sent[0].inputs.some((i) => i.previousOutput.eq(mine.outPoint))).toBe(true);
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("is taken only as a last resort: never ahead of a free, unaskable or unchecked cell", async () => {
+    const client = new ccc.ClientPublicTestnet();
+    const chain = fakeChain(client);
+    const creator = await acpLock(client);
+    const mine = cell(h("d1"), 0, creator, 62n * CKB);
+    for (const r of [0, 0.5, 0.99]) {
+      vi.spyOn(Math, "random").mockReturnValue(r);
+      // A free confirmed cell.
+      const free = cell(h("c1"), 0, creator, 61n * CKB);
+      chain.live = [free];
+      chain.pool.clear();
+      expect((await pickPayoutCell(client, creator, [free], new Set(), [mine]))!.outPoint.eq(free.outPoint)).toBe(true);
+      // Unchecked cells left after MAX_POOL_CHECKS spent ones.
+      const many = Array.from({ length: MAX_POOL_CHECKS + 2 }, (_, i) => cell(h("c" + i), i, creator, 61n * CKB));
+      chain.live = many;
+      for (const c of many) chain.pool.add(key(c.outPoint));
+      const picked = await pickPayoutCell(client, creator, many, new Set(), [mine]);
+      expect(many.some((c) => c.outPoint.eq(picked!.outPoint))).toBe(true);
+      // Every confirmed cell spent and none unchecked: now it is taken.
+      const two = many.slice(0, 2);
+      expect((await pickPayoutCell(client, creator, two, new Set(), [mine]))!.outPoint.eq(mine.outPoint)).toBe(true);
+      // Out points a rejection named are never taken, not even as a last resort.
+      const err = await pickPayoutCell(client, creator, two, new Set([key(mine.outPoint)]), [mine]).catch((e: unknown) => e);
+      expect(err).toMatchObject({ reason: "payout-busy" });
+      vi.restoreAllMocks();
+    }
+    // The node cannot be asked: an unaskable confirmed cell goes first.
+    const only = cell(h("c1"), 0, creator, 61n * CKB);
+    (client as unknown as Record<string, unknown>).getCellLiveNoCache = async () => {
+      throw new Error("request timeout");
+    };
+    expect((await pickPayoutCell(client, creator, [only], new Set(), [mine]))!.outPoint.eq(only.outPoint)).toBe(true);
+    // Nothing at all: undefined (the caller's no-payout-cell); only the last resort: it.
+    expect(await pickPayoutCell(client, creator, [], new Set(), [])).toBeUndefined();
+    expect((await pickPayoutCell(client, creator, [], new Set(), [mine]))!.outPoint.eq(mine.outPoint)).toBe(true);
+  });
+
+  it("an evicted transaction's output is refused Unknown(OutPoint) once, then a clean no-payout-cell", async () => {
+    const p = await paying(0);
+    await unseenOwn(p);
+    p.node.reply = (t) => refuseUnknown(t.inputs.map((i) => i.previousOutput).find((op) => op.txHash === h("d1") || !!p.payoutIn(t)?.eq(op))!);
+    const err = await spendInSession(p.session, p.client, d, p.binding, {
+      to: p.to,
+      amount: 1n * CKB,
+      topUp: true,
+      retry: { attempts: 5, delayMs: 0 },
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SessionBalanceError);
+    expect(err).toMatchObject({ reason: "no-payout-cell" });
+    expect(p.sent).toHaveLength(1); // the retry clears CCC's cache, the only list of that output
+  });
+
+  it("an evicted transaction's output, refused Unknown(OutPoint), is retried with a confirmed cell freed meanwhile", async () => {
+    const p = await paying(1);
+    p.chain.pool.add(key(p.acpCells[0].outPoint));
+    const mine = await unseenOwn(p);
+    p.node.reply = (t) => (t.inputs.some((i) => i.previousOutput.eq(mine.outPoint)) ? refuseUnknown(mine.outPoint) : t.hash());
+    // While the client waits, the pool transaction spending the confirmed cell is evicted too.
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void) => {
+      p.chain.pool.clear();
+      fn();
+      return 0;
+    }) as never);
+    const hash = await spendInSession(p.session, p.client, d, p.binding, { to: p.to, amount: 1n * CKB, topUp: true });
+    expect(p.sent).toHaveLength(2);
+    expect(p.sent[0].inputs.some((i) => i.previousOutput.eq(mine.outPoint))).toBe(true);
+    expect(p.payoutIn(p.sent[1])!.eq(p.acpCells[0].outPoint)).toBe(true);
+    expect(hash).toBe(p.sent[1].hash());
+  });
+
+  it("stops after `attempts` however often the node refuses", async () => {
+    const p = await paying(1);
+    p.chain.pool.add(key(p.acpCells[0].outPoint));
+    const mine = await unseenOwn(p);
+    p.node.reply = (t) => refuseUnknown(t.inputs.map((i) => i.previousOutput).find((op) => op.txHash === h("d1") || !!p.payoutIn(t)?.eq(op))!);
+    // Each wait puts the output back in CCC's cache, as if another payment's send had listed it.
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void) => {
+      void p.client.cache.markUsable(mine).then(fn);
+      return 0;
+    }) as never);
+    const err = await spendInSession(p.session, p.client, d, p.binding, {
+      to: p.to,
+      amount: 1n * CKB,
+      topUp: true,
+      retry: { attempts: 3 },
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SessionBalanceError);
+    expect(err).toMatchObject({ reason: "payout-busy" }); // the named out point is avoided after the first refusal
+    expect(p.sent).toHaveLength(1);
+  });
+
+  it("collect and withoutDeadCached still drop it; cachedCells hands it back apart", async () => {
+    const p = await paying(1);
+    const mine = await unseenOwn(p);
+    const creator = mine.cellOutput.lock;
+    const all = await collect(p.client, creator);
+    expect(all.some((c) => c.outPoint.eq(mine.outPoint))).toBe(false);
+    expect(all.some((c) => c.outPoint.eq(p.acpCells[0].outPoint))).toBe(true);
+    expect(await withoutDeadCached(p.client, creator, [mine, p.acpCells[0]])).toEqual([p.acpCells[0]]);
+    const sorted = await cachedCells(p.client, creator, [mine, p.acpCells[0]]);
+    expect(sorted.live).toEqual([p.acpCells[0]]);
+    expect(sorted.unseen).toEqual([mine]);
+    // Its transaction known to the node (pending): an ordinary candidate, as before.
+    p.chain.txs.set(mine.outPoint.txHash, { transaction: ccc.Transaction.from({}), status: "pending" });
+    expect((await cachedCells(p.client, creator, [mine])).live).toEqual([mine]);
+    expect((await collect(p.client, creator)).some((c) => c.outPoint.eq(mine.outPoint))).toBe(true);
+    // Committed and spent: in neither list.
+    p.chain.txs.set(mine.outPoint.txHash, { transaction: ccc.Transaction.from({}), status: "committed" });
+    expect(await cachedCells(p.client, creator, [mine])).toEqual({ live: [], unseen: [] });
   });
 });
 

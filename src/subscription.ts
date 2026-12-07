@@ -9,6 +9,8 @@ import {
   addTopUp,
   assertPlainXudt,
   assertSigningLock,
+  cachedCells,
+  type CachedCells,
   checkSigningLock,
   type SigningLockOptions,
   type SessionWarning,
@@ -705,7 +707,8 @@ async function chargeOnce(
   // that no transaction in the node's pool spends and no rejection named: CCC's cache,
   // which would skip this client's own pending spends, is cleared before a retry (review, 1 Dec, LM1).
   const floor = keyCellFloor(chargerLock);
-  const keyCell = await pickFreeCell(client, chargerLock, await feeCells(client, chargerLock, floor), avoid, feeBusy);
+  const fee = await feeCells(client, chargerLock, floor);
+  const keyCell = await pickFreeCell(client, chargerLock, fee.live, avoid, feeBusy, fee.unseen);
   if (!keyCell) throw new SessionBalanceError(`the charger needs a plain cell of at least ${ccc.fixedPointToString(floor + FEE_CELL_MARGIN)} CKB for fees`, "no-fee-cell");
   tx.inputs.push(ccc.CellInput.from({ previousOutput: keyCell.outPoint }));
   tx.addOutput({ lock: chargerLock, capacity: 0n });
@@ -725,9 +728,11 @@ const FEE_CELL_MARGIN = 1_000_000n; // 0.01 CKB
  * Plain cells of the charger of at least `floor` plus `FEE_CELL_MARGIN`: at most `MAX_SUBSCRIPTION_CELLS` of
  * them, from the first `FEE_CELL_SCAN` cells under its lock. Any one of them pays
  * a fee, so there is no need to read every cell someone may have sent to the
- * charger's address (security audit, 30 Oct).
+ * charger's address (security audit, 30 Oct). Sorted by `cachedCells`: the
+ * charger's own pending change whose transaction the node does not know is only
+ * `pickFreeCell`'s last resort.
  */
-async function feeCells(client: ccc.Client, lock: ccc.Script, floor: bigint): Promise<ccc.Cell[]> {
+async function feeCells(client: ccc.Client, lock: ccc.Script, floor: bigint): Promise<CachedCells> {
   const cells: ccc.Cell[] = [];
   let seen = 0;
   for await (const cell of client.findCellsByLock(lock, null, true)) {
@@ -735,7 +740,7 @@ async function feeCells(client: ccc.Client, lock: ccc.Script, floor: bigint): Pr
     if (!cell.cellOutput.type && cell.outputData === "0x" && cell.cellOutput.capacity >= floor + FEE_CELL_MARGIN) cells.push(cell);
   }
   // The change of this client's last charge, spent since by another instance, must not pay this one's fee.
-  return withoutDeadCached(client, lock, cells);
+  return cachedCells(client, lock, cells);
 }
 
 const feeBusy = () =>

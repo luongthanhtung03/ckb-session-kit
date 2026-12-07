@@ -356,16 +356,28 @@ const payoutBusy = () =>
  * tell whether it is spent, and a rejected send is retried with that cell
  * avoided. A pending output whose transaction the node holds (pending, proposed
  * or committed) is spent there, and a confirmed cell that reads not live is
- * always spent: neither is ever taken. With nothing left, a `SessionBalanceError`
- * "payout-busy" is thrown and nothing is sent. Undefined when `cells` is empty.
+ * always spent: neither is ever taken.
+ *
+ * `lastResort`: this client's own pending outputs that the cache check
+ * (`cachedCells`) found the node did not know the transaction of. They are not
+ * in `cells`: such an output may never exist (its transaction was evicted or
+ * rejected), so it is taken only where the pick would otherwise refuse, at
+ * random together with the own pending outputs above, never ahead of a free,
+ * unaskable or unchecked cell. A send built on one that does not exist is
+ * refused with `Unknown(OutPoint)` and retried (`rebuildOnDeadInputs`), with
+ * that out point avoided and CCC's cache, the only list of it, cleared.
+ *
+ * With nothing left, a `SessionBalanceError` "payout-busy" is thrown and
+ * nothing is sent. Undefined when `cells` and `lastResort` are both empty.
  */
 export async function pickPayoutCell(
   client: ccc.Client,
   lock: ccc.Script,
   cells: ccc.Cell[],
   avoid: ReadonlySet<string> = new Set(),
+  lastResort: ccc.Cell[] = [],
 ): Promise<ccc.Cell | undefined> {
-  return pickFreeCell(client, lock, cells, avoid, payoutBusy);
+  return pickFreeCell(client, lock, cells, avoid, payoutBusy, lastResort);
 }
 
 /**
@@ -373,7 +385,7 @@ export async function pickPayoutCell(
  * left out or spent in the node's pool: also how a subscription charge picks the
  * charger's fee cell, so it does not depend on CCC's cache (which
  * `rebuildOnDeadInputs` clears before a retry) to skip a cell another pending
- * charge spends (review, 1 Dec, LM1).
+ * charge spends (review, 1 Dec, LM1). `lastResort` as in `pickPayoutCell`.
  */
 export async function pickFreeCell(
   client: ccc.Client,
@@ -381,10 +393,13 @@ export async function pickFreeCell(
   cells: ccc.Cell[],
   avoid: ReadonlySet<string>,
   busy: () => Error,
+  lastResort: ccc.Cell[] = [],
 ): Promise<ccc.Cell | undefined> {
-  if (!cells.length) return undefined;
-  const usable = cells.filter((c) => !avoid.has(outPointKey(c.outPoint)));
-  if (!usable.length) throw busy();
+  if (!cells.length && !lastResort.length) return undefined;
+  const allowed = (c: ccc.Cell) => !avoid.has(outPointKey(c.outPoint));
+  const usable = cells.filter(allowed);
+  const spare = lastResort.filter(allowed);
+  if (!usable.length && !spare.length) throw busy();
   const cached = await cachedOutPoints(client, lock);
   const isCached = (c: ccc.Cell) => cached.has(outPointKey(c.outPoint));
   const order = [...shuffled(usable.filter((c) => !isCached(c))), ...shuffled(usable.filter(isCached))];
@@ -403,13 +418,13 @@ export async function pickFreeCell(
     first("free") ??
     first("unknown") ??
     randomPick(order.slice(MAX_POOL_CHECKS)) ??
-    (await unseenOwnOutput(client, checked.filter((c, i) => states[i] === "taken" && isCached(c))));
+    randomPick([...(await unseenOwnOutputs(client, checked.filter((c, i) => states[i] === "taken" && isCached(c)))), ...spare]);
   if (!picked) throw busy();
   return picked;
 }
 
 /**
- * One of `cells` (this client's own pending outputs that `get_live_cell` with the
+ * Those of `cells` (this client's own pending outputs that `get_live_cell` with the
  * pool read as not live) whose transaction the node does not know: it answers
  * "unknown" for an output of a transaction it does not hold, so it says nothing
  * about whether the cell is spent. A node that holds the transaction (pending,
@@ -418,10 +433,10 @@ export async function pickFreeCell(
  * a rejected transaction also comes back as no transaction, so its output may be
  * taken: the send is then refused with `Unknown(OutPoint)`, retried, and that
  * cell avoided. Left out: a status "rejected" when a client does report one, and
- * a node that cannot be asked. Undefined when none is left.
+ * a node that cannot be asked.
  */
-async function unseenOwnOutput(client: ccc.Client, cells: ccc.Cell[]): Promise<ccc.Cell | undefined> {
-  if (!cells.length) return undefined;
+async function unseenOwnOutputs(client: ccc.Client, cells: ccc.Cell[]): Promise<ccc.Cell[]> {
+  if (!cells.length) return [];
   const unseen = await Promise.all(
     cells.map(async (c) => {
       try {
@@ -432,7 +447,7 @@ async function unseenOwnOutput(client: ccc.Client, cells: ccc.Cell[]): Promise<c
       }
     }),
   );
-  return randomPick(cells.filter((_, i) => unseen[i]));
+  return cells.filter((_, i) => unseen[i]);
 }
 
 /**
@@ -442,8 +457,9 @@ async function unseenOwnOutput(client: ccc.Client, cells: ccc.Cell[]): Promise<c
  * indexer lists only cells of that kind (no type and no data; or exactly the
  * token, with a 16-byte amount), so cells of any other kind planted under an
  * anyone-can-pay `lock` never push the real ones out of reach (review W6 L5).
+ * Sorted by `cachedCells`: `unseen` are only for `pickPayoutCell`'s `lastResort`.
  */
-async function payoutCells(client: ccc.Client, lock: ccc.Script, token?: ccc.Script): Promise<ccc.Cell[]> {
+async function payoutCells(client: ccc.Client, lock: ccc.Script, token?: ccc.Script): Promise<CachedCells> {
   const cells: ccc.Cell[] = [];
   let seen = 0;
   const filter: ccc.ClientIndexerSearchKeyFilterLike = token
@@ -453,14 +469,16 @@ async function payoutCells(client: ccc.Client, lock: ccc.Script, token?: ccc.Scr
     if (++seen > 4 * MAX_PAYOUT_CELLS || cells.length >= MAX_PAYOUT_CELLS) break;
     if (token ? plainTokenCell(cell, token) : !cell.cellOutput.type && cell.outputData === "0x") cells.push(cell);
   }
-  return withoutDeadCached(client, lock, cells);
+  return cachedCells(client, lock, cells);
 }
 
 /**
  * Tops up one cell under the anyone-can-pay `lock` in `tx`: one input, and one
  * output holding `ckb` shannons more, or with `token`, `units` more of it in a
  * cell of that token. The cell is chosen by `pickPayoutCell`, never one in
- * `avoid`. Returns the cell, or undefined when `lock` has none to add to.
+ * `avoid`; an own pending output whose transaction the node does not know is
+ * only its `lastResort`. Returns the cell, or undefined when `lock` has none to
+ * add to, not even such an output.
  */
 export async function addTopUp(
   tx: ccc.Transaction,
@@ -470,15 +488,17 @@ export async function addTopUp(
   avoid?: ReadonlySet<string>,
 ): Promise<ccc.Cell | undefined> {
   const { token } = add;
-  const cells = await payoutCells(client, lock, token);
+  const { live, unseen } = await payoutCells(client, lock, token);
   // A cell the payment would take past a u128 of tokens cannot be topped up (xUDT refuses it).
-  const room = token ? cells.filter((c) => tokenAmount(c.outputData) + (add.units ?? 0n) <= U128_MAX) : cells;
-  if (cells.length && !room.length) {
+  const fits = (cells: ccc.Cell[]) => (token ? cells.filter((c) => tokenAmount(c.outputData) + (add.units ?? 0n) <= U128_MAX) : cells);
+  const room = fits(live);
+  const spare = fits(unseen);
+  if ((live.length || unseen.length) && !room.length && !spare.length) {
     throw new SessionBalanceError(
       "every token cell of the recipient would hold over 2^128 - 1 units after this payment", "no-payout-cell",
     );
   }
-  const target = await pickPayoutCell(client, lock, room, avoid);
+  const target = await pickPayoutCell(client, lock, room, avoid, spare);
   if (!target) return undefined;
   tx.inputs.push(ccc.CellInput.from({ previousOutput: target.outPoint }));
   tx.addOutput(
@@ -508,25 +528,55 @@ export async function collect(client: ccc.Client, lock: ccc.Script, token?: ccc.
  * payments faster than the indexer needs it), or once committed while the node
  * says it is still live; it is dropped once the node no longer knows that
  * transaction, or says the cell is spent. When the node cannot be asked, it is kept.
+ *
+ * Balances, statuses, `collect` and a subscription's own cells use this. Only a
+ * pick that would otherwise refuse (a top-up's payout cell, a charge's fee cell)
+ * uses `cachedCells`, which also hands back the cells dropped because the node
+ * does not know their transaction.
  */
 export async function withoutDeadCached(client: ccc.Client, lock: ccc.Script, cells: ccc.Cell[]): Promise<ccc.Cell[]> {
-  if (!cells.length || !client.cache) return cells;
+  return (await cachedCells(client, lock, cells)).live;
+}
+
+/** `cells` sorted by `cachedCells`. */
+export type CachedCells = {
+  /** What `withoutDeadCached` keeps: every cell the indexer listed, and cached ones the node vouches for. */
+  live: ccc.Cell[];
+  /**
+   * Cached cells (this client's own pending outputs) that `withoutDeadCached`
+   * drops because `get_transaction` gives no transaction for them (status
+   * "unknown", or none). That may mean the transaction was evicted or rejected,
+   * so the cell never exists; or only that this node, behind a load-balanced or
+   * fallback URL, is not the one that took the send. Fit only as a last resort.
+   */
+  unseen: ccc.Cell[];
+};
+
+/**
+ * `withoutDeadCached`, also returning the cached cells it drops because the
+ * node does not know the transaction that made them (`unseen`). A cached cell
+ * whose transaction is rejected (where a client reports that status), or
+ * committed with the cell spent, is in neither list.
+ */
+export async function cachedCells(client: ccc.Client, lock: ccc.Script, cells: ccc.Cell[]): Promise<CachedCells> {
+  if (!cells.length || !client.cache) return { live: cells, unseen: [] };
   const cached = await cachedOutPoints(client, lock);
-  if (!cached.size) return cells;
-  const keep = await Promise.all(
-    cells.map(async (c) => {
-      if (!cached.has(ccc.hexFrom(c.outPoint.toBytes()))) return true;
+  if (!cached.size) return { live: cells, unseen: [] };
+  const verdict = await Promise.all(
+    cells.map(async (c): Promise<"keep" | "drop" | "unseen"> => {
+      if (!cached.has(outPointKey(c.outPoint))) return "keep";
       try {
         const status = (await client.getTransactionNoCache(c.outPoint.txHash))?.status;
-        if (status === "pending" || status === "proposed") return true;
-        if (status !== "committed") return false;
-        return !!(await client.getCellLive(c.outPoint, false, false));
+        if (status === "pending" || status === "proposed") return "keep";
+        if (status === undefined || status === "unknown") return "unseen";
+        if (status !== "committed") return "drop";
+        return (await client.getCellLive(c.outPoint, false, false)) ? "keep" : "drop";
       } catch {
-        return true; // the node cannot be asked: a dead one is rejected, then rebuilt (rebuildOnDeadInputs)
+        return "keep"; // the node cannot be asked: a dead one is rejected, then rebuilt (rebuildOnDeadInputs)
       }
     }),
   );
-  return cells.filter((_, i) => keep[i]);
+  return { live: cells.filter((_, i) => verdict[i] === "keep"), unseen: cells.filter((_, i) => verdict[i] === "unseen") };
 }
 
 /** Whether a send was rejected because an input is spent or unknown to the node. */
