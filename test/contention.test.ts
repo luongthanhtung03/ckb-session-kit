@@ -216,6 +216,102 @@ describe("picking the creator's payout cell", () => {
   });
 });
 
+// get_live_cell with the pool reads an output of a transaction the node does not hold
+// (another node behind a load-balanced URL, or one the send has not reached) as
+// "unknown", the same as a spent cell (research note, 7 Dec). For this client's own
+// pending output that is no proof of spent: it must not end in a false payout-busy.
+describe("this client's own pending output, read by a node that lacks its transaction", () => {
+  /** A creator with one confirmed cell some pool transaction spends, and this client's own pending output. */
+  async function ownPending() {
+    const client = new ccc.ClientPublicTestnet();
+    const chain = fakeChain(client);
+    const creator = await acpLock(client);
+    const confirmed = cell(h("c1"), 0, creator, 61n * CKB);
+    const mine = cell(h("d1"), 0, creator, 62n * CKB); // not in chain.live: this node does not hold d1
+    chain.live = [confirmed];
+    chain.pool.add(key(confirmed.outPoint));
+    await client.cache.markUsable(mine);
+    return { client, chain, creator, confirmed, mine };
+  }
+  const txOf = (status: ccc.TransactionStatus): ccc.ClientTransactionResponseLike => ({
+    transaction: ccc.Transaction.from({ outputs: [{ lock: { codeHash: h("ab"), hashType: "type", args: "0x" } }], outputsData: ["0x"] }),
+    status,
+  });
+
+  it("takes it rather than throwing payout-busy, whatever the random pick", async () => {
+    for (const r of [0, 0.5, 0.99]) {
+      vi.spyOn(Math, "random").mockReturnValue(r);
+      const { client, creator, confirmed, mine } = await ownPending();
+      expect((await pickPayoutCell(client, creator, [mine, confirmed]))!.outPoint.eq(mine.outPoint)).toBe(true);
+      expect((await pickPayoutCell(client, creator, [mine]))!.outPoint.eq(mine.outPoint)).toBe(true);
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("never takes it while the node holds its transaction (or rejected it) and reads it not live", async () => {
+    for (const status of ["pending", "proposed", "committed", "rejected"] as const) {
+      const { client, chain, creator, confirmed, mine } = await ownPending();
+      chain.txs.set(mine.outPoint.txHash, txOf(status));
+      const err = await pickPayoutCell(client, creator, [mine, confirmed]).catch((e: unknown) => e);
+      expect(err, status).toMatchObject({ reason: "payout-busy" });
+    }
+  });
+
+  it("never takes it when the node cannot say whether it holds the transaction", async () => {
+    const { client, creator, confirmed, mine } = await ownPending();
+    (client as unknown as Record<string, unknown>).getTransactionNoCache = async () => {
+      throw new Error("request timeout");
+    };
+    const err = await pickPayoutCell(client, creator, [mine, confirmed]).catch((e: unknown) => e);
+    expect(err).toMatchObject({ reason: "payout-busy" });
+  });
+
+  it("still treats a confirmed cell that reads not live as taken, and asks nothing more about it", async () => {
+    const { client, creator, confirmed } = await ownPending();
+    let txAsked = 0;
+    (client as unknown as Record<string, unknown>).getTransactionNoCache = async () => {
+      txAsked++;
+      return undefined;
+    };
+    const err = await pickPayoutCell(client, creator, [confirmed]).catch((e: unknown) => e);
+    expect(err).toMatchObject({ reason: "payout-busy" });
+    expect(txAsked).toBe(0);
+  });
+
+  it("prefers a free confirmed cell, and asks get_transaction only when nothing else is left", async () => {
+    const { client, chain, creator, confirmed, mine } = await ownPending();
+    chain.pool.clear();
+    let txAsked = 0;
+    (client as unknown as Record<string, unknown>).getTransactionNoCache = async () => {
+      txAsked++;
+      return undefined;
+    };
+    for (const r of [0, 0.99]) {
+      vi.spyOn(Math, "random").mockReturnValue(r);
+      expect((await pickPayoutCell(client, creator, [mine, confirmed]))!.outPoint.eq(confirmed.outPoint)).toBe(true);
+    }
+    expect(txAsked).toBe(0);
+  });
+
+  it("a payment tops it up instead of failing payout-busy", async () => {
+    const p = await paying(1);
+    const creator = p.acpCells[0].cellOutput.lock;
+    p.chain.pool.add(key(p.acpCells[0].outPoint)); // the confirmed cell: spent by this client's last payment
+    const mine = cell(h("d1"), 0, creator, 62n * CKB); // that payment's output
+    await p.client.cache.markUsable(mine);
+    // A load-balanced URL: the node withoutDeadCached asks holds the last payment
+    // ("pending"), the node the pool check reaches does not.
+    let asked = 0;
+    (p.client as unknown as Record<string, unknown>).getTransactionNoCache = async (hash: ccc.HexLike) => {
+      if (ccc.hexFrom(hash) !== mine.outPoint.txHash) return undefined;
+      return asked++ === 0 ? ccc.ClientTransactionResponse.from(txOf("pending")) : undefined;
+    };
+    await spendInSession(p.session, p.client, d, p.binding, { to: p.to, amount: 1n * CKB, topUp: true, retry: { attempts: 1 } });
+    expect(p.sent).toHaveLength(1);
+    expect(p.sent[0].inputs.some((i) => i.previousOutput.eq(mine.outPoint))).toBe(true);
+  });
+});
+
 describe("every payout cell is spent by a transaction in the pool", () => {
   it("sends nothing, waits and builds again, then throws payout-busy after the last attempt", async () => {
     const p = await paying(2);

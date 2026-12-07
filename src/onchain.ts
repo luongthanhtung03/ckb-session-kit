@@ -348,9 +348,16 @@ const payoutBusy = () =>
  *   is taken.
  *
  * If the node cannot be asked, an unchecked cell is taken (a rejected send is
- * retried). If every cell checked is spent in the pool, an unchecked one is taken
- * if any is left; otherwise a `SessionBalanceError` "payout-busy" is thrown and
- * nothing is sent. Undefined when `cells` is empty.
+ * retried). If every cell checked reads not live, an unchecked one is taken if
+ * any is left. Otherwise, one of this client's own pending outputs that read not
+ * live is taken if the node does not know the transaction that made it
+ * (`get_transaction` "unknown"): that node, maybe another one behind a
+ * load-balanced URL, or one the transaction has not reached yet, cannot tell
+ * whether it is spent, and a rejected send is retried. A pending output whose
+ * transaction the node holds (pending, proposed or committed), or rejected, is
+ * spent or gone, and a confirmed cell that reads not live is always spent: none
+ * of them is ever taken. With nothing left, a `SessionBalanceError`
+ * "payout-busy" is thrown and nothing is sent. Undefined when `cells` is empty.
  */
 export async function pickPayoutCell(
   client: ccc.Client,
@@ -392,9 +399,37 @@ export async function pickFreeCell(
     }),
   );
   const first = (state: "free" | "unknown") => checked[states.indexOf(state)];
-  const picked = first("free") ?? first("unknown") ?? randomPick(order.slice(MAX_POOL_CHECKS));
+  const picked =
+    first("free") ??
+    first("unknown") ??
+    randomPick(order.slice(MAX_POOL_CHECKS)) ??
+    (await unseenOwnOutput(client, checked.filter((c, i) => states[i] === "taken" && isCached(c))));
   if (!picked) throw busy();
   return picked;
+}
+
+/**
+ * One of `cells` (this client's own pending outputs that `get_live_cell` with the
+ * pool read as not live) whose transaction the node does not know: it answers
+ * "unknown" for an output of a transaction it does not hold, so it says nothing
+ * about whether the cell is spent. A node that holds the transaction (pending,
+ * proposed or committed) answers for the cell: not live there means spent. Also
+ * left out: a rejected transaction (its outputs never exist) and a node that
+ * cannot be asked. Undefined when none is left.
+ */
+async function unseenOwnOutput(client: ccc.Client, cells: ccc.Cell[]): Promise<ccc.Cell | undefined> {
+  if (!cells.length) return undefined;
+  const unseen = await Promise.all(
+    cells.map(async (c) => {
+      try {
+        const status = (await client.getTransactionNoCache(c.outPoint.txHash))?.status;
+        return status === undefined || status === "unknown";
+      } catch {
+        return false;
+      }
+    }),
+  );
+  return randomPick(cells.filter((_, i) => unseen[i]));
 }
 
 /**

@@ -5,10 +5,22 @@ deployed on CKB **testnet only**; there is no mainnet deployment yet.
 
 ## Unreleased
 
-Demo only: the package (`src/`, `dist/`) and the session lock are unchanged, so
-this needs no npm release. The demo on Vercel builds from the repository.
+Patch: the session lock is unchanged (same code hash, no redeployment) and no
+export changes its signature. The demo on Vercel builds from the repository.
 
 ### Fixed
+- `pickPayoutCell` (top-ups) and `pickFreeCell` (a subscription charge's fee
+  cell) no longer throw a false `"payout-busy"` / `"fee-busy"` when the only
+  candidates left are this client's own pending outputs read by a node that does
+  not hold the transaction that made them. `get_live_cell` with the pool answers
+  "unknown" for such an output (another node behind a load-balanced URL, or one
+  the send has not reached yet), the same as for a spent cell. When every cell
+  checked reads not live and none is left unchecked, an own pending output among
+  them is now taken if `get_transaction` says the node does not know its
+  transaction; a rejected send is retried as before. A confirmed cell that reads
+  not live, or an own output whose transaction the node holds (pending,
+  proposed, committed) or rejected, is still never taken, so a cell a pool
+  transaction spends is never picked on a node that can tell.
 - The demo's wallet client asks `https://testnet.ckb.dev/`, then
   `https://testnet.ckbapp.dev/`, over HTTPS only (`demo/app/nodes.ts`), with
   CCC's 30 s timeout per node. CCC's default in a browser asks

@@ -229,10 +229,16 @@ describe("chargesLeftOf (property)", () => {
 // ---------------------------------------------------------------------------
 // 2. pickFreeCell
 
-type State = "free" | "spent" | "unreachable";
+/**
+ * "unseen": reads not live, and the node does not know the transaction that made
+ * it (another node behind a load-balanced URL holds it). For one of this client's
+ * own pending (cached) outputs that proves nothing; for a confirmed cell it is spent.
+ */
+type State = "free" | "spent" | "unreachable" | "unseen";
 
 /** A client for pickFreeCell alone: the pool check by state, and CCC's cache listing `cached`. */
-function poolClient(states: Map<string, State>, cached: ccc.Cell[], asked: ccc.Hex[]) {
+function poolClient(states: Map<string, State>, cached: ccc.Cell[], asked: ccc.Hex[], txAsked: ccc.Hex[] = []) {
+  const byTx = new Map([...states].map(([k, s]) => [ccc.OutPoint.fromBytes(k).txHash, s]));
   return {
     cache: {
       async *findCells() {
@@ -246,6 +252,11 @@ function poolClient(states: Map<string, State>, cached: ccc.Cell[], asked: ccc.H
       const s = states.get(k);
       if (s === "unreachable") throw new Error("connection refused");
       return s === "free" ? ({} as ccc.Cell) : undefined;
+    },
+    getTransactionNoCache: async (hash: ccc.HexLike) => {
+      const tx = ccc.hexFrom(hash);
+      txAsked.push(tx);
+      return byTx.get(tx) === "unseen" ? undefined : { status: "pending" };
     },
   } as unknown as ccc.Client;
 }
@@ -265,19 +276,26 @@ describe("pickFreeCell (property)", () => {
     const cells = Array.from({ length: n }, () => cellOf(lock, 100n * CKB));
     const pSpent = rng.pick([0, 0.3, 0.7, 1]);
     const pUnreachable = rng.pick([0, 0, 0.2, 1]);
+    const pUnseen = rng.pick([0, 0, 0.3, 1]); // of the cells not free
     const states = new Map<string, State>(
-      cells.map((c) => [key(c), rng.bool(pUnreachable) ? "unreachable" : rng.bool(pSpent) ? "spent" : "free"]),
+      cells.map((c) => [
+        key(c),
+        rng.bool(pUnreachable) ? "unreachable" : rng.bool(pSpent) ? (rng.bool(pUnseen) ? "unseen" : "spent") : "free",
+      ]),
     );
     const avoid = new Set(cells.filter(() => rng.bool(rng.pick([0, 0.3, 1]))).map(key));
-    const cached = cells.filter(() => rng.bool(0.25));
+    const cached = cells.filter(() => rng.bool(rng.pick([0.25, 0.25, 1])));
     const asked: ccc.Hex[] = [];
+    const txAsked: ccc.Hex[] = [];
     vi.spyOn(Math, "random").mockImplementation(() => rng.float());
-    const picked = await pickFreeCell(poolClient(states, cached, asked), lock, cells, avoid, () => new Busy()).catch((e: unknown) => {
-      if (e instanceof Busy) return "busy" as const;
-      throw e;
-    });
+    const picked = await pickFreeCell(poolClient(states, cached, asked, txAsked), lock, cells, avoid, () => new Busy()).catch(
+      (e: unknown) => {
+        if (e instanceof Busy) return "busy" as const;
+        throw e;
+      },
+    );
     vi.restoreAllMocks();
-    return { cells, states, avoid, cached, asked, picked };
+    return { cells, states, avoid, cached, asked, txAsked, picked };
   }
 
   // Invariants, with U the cells no rejection named (not in `avoid`):
@@ -286,16 +304,21 @@ describe("pickFreeCell (property)", () => {
   // - at most MAX_POOL_CHECKS cells asked, all from U, uncached ones before cached ones.
   // - a free cell asked about wins over an unreachable one, and either over an unasked one.
   // - |U| <= MAX_POOL_CHECKS (every candidate asked): busy exactly when every
-  //   candidate is spent in the pool; otherwise never a spent cell.
-  // - |U| > MAX_POOL_CHECKS: never busy. When every cell asked is spent an unasked
-  //   one is taken, which may itself be spent (documented: the send is refused and
-  //   retried with that cell avoided).
+  //   candidate is taken (spent in the pool, or unseen and confirmed); otherwise
+  //   never a taken cell.
+  // - |U| > MAX_POOL_CHECKS: never busy. When every cell asked reads not live an
+  //   unasked one is taken, which may itself be spent (documented: the send is
+  //   refused and retried with that cell avoided).
+  // - with nothing free, unreachable or unasked: a cached (own pending) cell the
+  //   node does not know the transaction of, never a spent or confirmed one; and
+  //   get_transaction is asked only then, only about cached cells asked about.
   it("never returns an avoided or pool-spent cell it checked; busy exactly when every candidate is excluded", async () => {
     const rng = new Rng(SEED + 4);
     let busy = 0;
     let picks = 0;
+    let unseenPicks = 0;
     for (let i = 0; i < runs(4_000); i++) {
-      const { cells, states, avoid, cached, asked, picked } = await oneCase(rng);
+      const { cells, states, avoid, cached, asked, txAsked, picked } = await oneCase(rng);
       const where = `seed ${SEED + 4} run ${i}`;
       const usable = cells.filter((c) => !avoid.has(key(c)));
       if (!cells.length) {
@@ -316,10 +339,20 @@ describe("pickFreeCell (property)", () => {
       // Uncached cells are asked about first.
       asked.forEach((k, j) => expect(isCached.has(k), where).toBe(j >= uncachedUsable));
       const askedStates = asked.map((k) => states.get(k)!);
+      const taken = (k: ccc.Hex) => states.get(k) === "spent" || (states.get(k) === "unseen" && !isCached.has(k));
+      const notLive = askedStates.every((s) => s === "spent" || s === "unseen");
+      // get_transaction: only when every cell asked reads not live and none is left unasked, only about cached ones.
+      const txOf = (k: string) => ccc.OutPoint.fromBytes(k).txHash;
+      const askedCachedNotLive = asked.filter((k) => isCached.has(k) && states.get(k) !== "free");
+      if (notLive && usable.length <= MAX_POOL_CHECKS) {
+        expect(new Set(txAsked), where).toEqual(new Set(askedCachedNotLive.map(txOf)));
+      } else {
+        expect(txAsked, where).toHaveLength(0);
+      }
       if (usable.length <= MAX_POOL_CHECKS) {
-        const allSpent = usable.every((c) => states.get(key(c)) === "spent");
-        expect(picked === "busy", where).toBe(allSpent);
-        if (allSpent) {
+        const allTaken = usable.every((c) => taken(key(c)));
+        expect(picked === "busy", where).toBe(allTaken);
+        if (allTaken) {
           busy++;
           continue;
         }
@@ -336,13 +369,20 @@ describe("pickFreeCell (property)", () => {
       } else if (askedStates.includes("unreachable")) {
         expect(states.get(k), where).toBe("unreachable");
         expect(asked.includes(k), where).toBe(true);
-      } else {
-        // Every cell asked about is spent: an unasked one, never one asked about.
+      } else if (usable.length > MAX_POOL_CHECKS) {
+        // Every cell asked about reads not live: an unasked one, never one asked about.
         expect(asked.includes(k), where).toBe(false);
+      } else {
+        // Nothing unasked: an own pending output the node does not know the transaction of.
+        expect(asked.includes(k), where).toBe(true);
+        expect(isCached.has(k), where).toBe(true);
+        expect(states.get(k), where).toBe("unseen");
+        unseenPicks++;
       }
     }
     expect(busy).toBeGreaterThan(50);
     expect(picks).toBeGreaterThan(500);
+    expect(unseenPicks).toBeGreaterThan(20);
   });
 
   // Invariant: over many shuffles, every eligible cell (not avoided, not spent in

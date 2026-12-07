@@ -420,9 +420,15 @@ How a top-up picks the recipient's anyone-can-pay cell. Confirmed cells (listed
 by the indexer) come first, then this client's own pending outputs (only CCC's
 cache lists them), each group shuffled; out points in `avoid` are left out. The
 first `MAX_POOL_CHECKS` (4) are checked at once with `get_live_cell` and
-`include_tx_pool`, which answers a cell a pool transaction spends as dead; the
-first free one is taken. If the node cannot be asked, an unchecked cell is
-taken. If all checked cells are taken and none is left unchecked, it throws
+`include_tx_pool`, which answers a cell a pool transaction spends as "unknown",
+not "live"; the first free one is taken. If the node cannot be asked, an
+unchecked cell is taken. If all checked cells read not live and none is left
+unchecked, one of this client's own pending outputs among them is taken when
+`get_transaction` says the node does not know the transaction that made it
+(another node behind a load-balanced URL, or one the send has not reached yet,
+answers "unknown" for such an output whether or not it is spent; a rejected send
+is retried). A confirmed cell that reads not live, or an own output whose
+transaction the node holds or rejected, is never taken. With none left, it throws
 `SessionBalanceError` `"payout-busy"` and nothing is sent.
 
 ### `MAX_PAYOUT_CELLS`, `MAX_POOL_CHECKS`
