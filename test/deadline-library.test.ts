@@ -389,7 +389,12 @@ describe("findOwnedSessionCells / recoverSessions with deadline lengths", () => 
     existingSessionLockScript(d, { ...base, ownerLockHash: ownerLock.hash(), ...p }, deadline);
   const cellUnder = (i: number, lock: ccc.Script) =>
     ccc.Cell.from({ outPoint: { txHash: h("0" + (i % 10)), index: i }, cellOutput: { lock, capacity: 300n * CKB }, outputData: "0x" });
-  function fakeOwner(cells: ccc.Cell[], send: (tx: ccc.Transaction) => void = () => {}, live: (op: ccc.OutPoint) => boolean = () => true) {
+  function fakeOwner(
+    cells: ccc.Cell[],
+    send: (tx: ccc.Transaction) => void = () => {},
+    live: (op: ccc.OutPoint) => boolean = () => true,
+    history: ccc.Transaction[] = [],
+  ) {
     const sent: ccc.Transaction[] = [];
     const sendTransaction = async (tx: ccc.Transaction) => {
       send(tx);
@@ -404,7 +409,14 @@ describe("findOwnedSessionCells / recoverSessions with deadline lengths", () => 
           for (const c of cells) if (c.cellOutput.lock.codeHash === s.codeHash && c.cellOutput.lock.args.startsWith(s.args)) yield c;
         },
         sendTransaction,
-        getTransaction: async () => undefined,
+        // Committed transactions that spent session cells, newest first, as the indexer lists them.
+        async *findTransactionsByLock() {
+          for (const tx of history) yield { txHash: tx.hash(), blockNumber: 1n, txIndex: 1n, cells: [{ isInput: true, cellIndex: 0n }] };
+        },
+        getTransaction: async (hash: ccc.HexLike) => {
+          const tx = history.find((t) => t.hash() === ccc.hexFrom(hash));
+          return tx && { transaction: tx, status: "committed", blockNumber: 1n };
+        },
         getCellLive: async (op: ccc.OutPointLike) => (live(ccc.OutPoint.from(op)) ? cells.find((c) => c.outPoint.eq(ccc.OutPoint.from(op))) : undefined),
       },
       getRecommendedAddressObj: async () => ({ script: ownerLock }),
@@ -414,7 +426,7 @@ describe("findOwnedSessionCells / recoverSessions with deadline lengths", () => 
       signTransaction: async (tx: ccc.Transaction) => tx,
       sendTransaction,
     } as unknown as ccc.Signer;
-    return { owner: o, sent };
+    return { owner: o, sent, history };
   }
 
   it("under a listed binary: 88- and 120-byte (plain) cells are found and swept", async () => {
@@ -445,16 +457,88 @@ describe("findOwnedSessionCells / recoverSessions with deadline lengths", () => 
     const returned = cellUnder(1, lockWith(CAPABLE, 1000n));
     const kept = cellUnder(2, lockWith(CAPABLE, undefined, { sessionLockHash: h("05") }));
     const deadKey = ccc.hexFrom(returned.outPoint.toBytes());
-    const { owner: o, sent } = fakeOwner(
+    const { owner: o, sent, history } = fakeOwner(
       [returned, kept],
       (tx) => {
         if (tx.inputs.some((i) => i.previousOutput.eq(returned.outPoint))) throw new Error(`TransactionFailedToResolve: Resolve failed Dead(OutPoint(${deadKey}))`);
       },
       (op) => !op.eq(returned.outPoint),
     );
+    // The return that took it: its one output is the owner's (R3).
+    const ret = ccc.Transaction.from({ inputs: [{ previousOutput: returned.outPoint, since: 1000n }], outputs: [{ lock: ownerLock, capacity: 299n * CKB }], outputsData: ["0x"] });
+    history.push(ret);
     const r = await recoverSessions(o, CAPABLE);
     expect(r).toMatchObject({ recovered: 300n * CKB, cells: 1, failed: 0, returned: 1 });
     expect(sent).toHaveLength(1);
+  });
+
+  // L1 (review, 8 Dec): "returned" needs positive evidence that the cells went to the owner.
+  function deadSession(err: "Dead" | "Unknown") {
+    vi.spyOn(ccc.Transaction.prototype, "completeFeeBy").mockResolvedValue([0, false] as never);
+    const gone = cellUnder(1, lockWith(CAPABLE, 1000n));
+    const key = ccc.hexFrom(gone.outPoint.toBytes());
+    const { owner: o, sent, history } = fakeOwner(
+      [gone],
+      (tx) => {
+        if (tx.inputs.some((i) => i.previousOutput.eq(gone.outPoint))) throw new Error(`TransactionFailedToResolve: Resolve failed ${err}(OutPoint(${key}))`);
+      },
+      (op) => !op.eq(gone.outPoint),
+    );
+    return { gone, o, sent, history };
+  }
+  it("L1: cells the key spent into its own change are failed, not returned", async () => {
+    const keyLock = ccc.Script.from({ codeHash: h("bb"), hashType: "type", args: "0x" + "22".repeat(20) });
+    const { gone, o, history } = deadSession("Dead");
+    // The key's spend: a payment out and change back under the session lock.
+    const spend = ccc.Transaction.from({
+      inputs: [{ previousOutput: gone.outPoint }],
+      outputs: [{ lock: keyLock, capacity: 5n * CKB }, { lock: gone.cellOutput.lock, capacity: 294n * CKB }],
+      outputsData: ["0x", "0x"],
+    });
+    history.push(spend);
+    const r = await recoverSessions(o, CAPABLE);
+    expect(r).toMatchObject({ cells: 0, failed: 1 });
+    expect(r.returned).toBeUndefined();
+  });
+  it("L1: one output, but not to the owner: failed", async () => {
+    const { gone, o, history } = deadSession("Dead");
+    const other = ccc.Script.from({ codeHash: h("cc"), hashType: "type", args: "0x" });
+    const spend = ccc.Transaction.from({ inputs: [{ previousOutput: gone.outPoint }], outputs: [{ lock: other, capacity: 299n * CKB }], outputsData: ["0x"] });
+    history.push(spend);
+    const r = await recoverSessions(o, CAPABLE);
+    expect(r).toMatchObject({ failed: 1 });
+    expect(r.returned).toBeUndefined();
+  });
+  it("L1: Dead with no spending transaction found (not indexed yet): failed", async () => {
+    const { o } = deadSession("Dead");
+    const r = await recoverSessions(o, CAPABLE);
+    expect(r).toMatchObject({ failed: 1 });
+    expect(r.returned).toBeUndefined();
+  });
+  it("L1: Unknown (a lagging node) is failed, even beside a return-shaped transaction", async () => {
+    const { gone, o, history } = deadSession("Unknown");
+    const ret = ccc.Transaction.from({ inputs: [{ previousOutput: gone.outPoint, since: 1000n }], outputs: [{ lock: ownerLock, capacity: 299n * CKB }], outputsData: ["0x"] });
+    history.push(ret);
+    const r = await recoverSessions(o, CAPABLE);
+    expect(r).toMatchObject({ failed: 1 });
+    expect(r.returned).toBeUndefined();
+  });
+  it("L1: a session without a deadline is failed on Dead, as in 2.6.0, whatever the history", async () => {
+    vi.spyOn(ccc.Transaction.prototype, "completeFeeBy").mockResolvedValue([0, false] as never);
+    const gone = cellUnder(1, lockWith(CAPABLE, undefined));
+    const key = ccc.hexFrom(gone.outPoint.toBytes());
+    const ret = ccc.Transaction.from({ inputs: [{ previousOutput: gone.outPoint }], outputs: [{ lock: ownerLock, capacity: 299n * CKB }], outputsData: ["0x"] });
+    const { owner: o } = fakeOwner(
+      [gone],
+      () => {
+        throw new Error(`TransactionFailedToResolve: Resolve failed Dead(OutPoint(${key}))`);
+      },
+      () => false,
+      [ret],
+    );
+    const r = await recoverSessions(o, CAPABLE);
+    expect(r).toMatchObject({ failed: 1 });
+    expect(r.returned).toBeUndefined();
   });
 });
 

@@ -2099,9 +2099,18 @@ export async function recoverSessions(
         sent = await sweep(group);
       } catch (e) {
         // A deadline return may have taken some or all of these cells first (design, T11):
-        // the owner has those funds already. Sweep what is still live, once.
-        const live = deadInputs(e) && decodeSessionArgs(group[0].cellOutput.lock.args)?.deadline ? await liveOf(owner.client, group) : undefined;
+        // the owner has those funds already. Sweep what is still live, once. Only on
+        // `Dead` for one of this group's cells (not `Unknown`: a lagging node says that
+        // of live cells too), and only with positive evidence that every cell gone went
+        // to the owner: a key spend kills cells as well, into change the key still
+        // controls (review L1, 8 Dec). Otherwise failed, as before.
+        const args = decodeSessionArgs(group[0].cellOutput.lock.args);
+        const dead = deadOutPoint(e);
+        const ours = !!dead && !!args?.deadline && group.some((c) => outPointKey(c.outPoint) === dead);
+        const live = ours ? await liveOf(owner.client, group) : undefined;
         if (!live || live.length === group.length) throw e;
+        const gone = group.filter((c) => !live.includes(c));
+        if (!(await returnedToOwner(owner.client, group[0].cellOutput.lock, args!.ownerLockHash, gone))) throw e;
         swept = live;
         sent = live.length ? await sweep(live) : "returned";
       }
@@ -2132,6 +2141,36 @@ export async function recoverSessions(
   }
   if (unknown.length) result.unknown = unknown;
   return result;
+}
+
+/** How many transactions of a session lock's history `returnedToOwner` reads at most. */
+const RETURN_EVIDENCE_TXS = 256;
+
+/**
+ * Whether every cell of `gone` (cells under `lock` the node calls spent) was
+ * spent by a committed transaction whose one output is under the owner's lock
+ * `ownerLockHash`: the deadline return's shape (R3), so all of its value went to
+ * the owner. Read from the indexer's history of `lock`, newest first, at most
+ * `RETURN_EVIDENCE_TXS` entries. A spend of another shape (the key's, whose
+ * change it still controls), a spend not found (not indexed yet, or past the
+ * cap) or a transaction the node cannot return is no evidence: false.
+ */
+async function returnedToOwner(client: ccc.Client, lock: ccc.Script, ownerLockHash: ccc.Hex, gone: ccc.Cell[]): Promise<boolean> {
+  const left = new Set(gone.map((c) => outPointKey(c.outPoint)));
+  if (!left.size) return false;
+  let read = 0;
+  for await (const t of client.findTransactionsByLock(lock, null, true, "desc", 32)) {
+    if (++read > RETURN_EVIDENCE_TXS) return false;
+    if (!t.cells.some((c) => c.isInput)) continue; // only created cells under the lock
+    const tx = (await client.getTransaction(t.txHash))?.transaction;
+    if (!tx) return false;
+    const spent = tx.inputs.map((i) => outPointKey(i.previousOutput)).filter((k) => left.has(k));
+    if (!spent.length) continue;
+    if (tx.outputs.length !== 1 || tx.outputs[0].lock.hash() !== ownerLockHash) return false;
+    for (const k of spent) left.delete(k);
+    if (!left.size) return true;
+  }
+  return false;
 }
 
 /** Those of `cells` the node still has live (asked, not CCC's cache). */
