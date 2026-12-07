@@ -1,5 +1,10 @@
 import { ccc } from "@ckb-ccc/core";
 import {
+  absoluteBlockSince,
+  absoluteTimestampSince,
+  DEADLINE_CAPABLE_BINARIES,
+  decodeSessionArgs,
+  existingSessionLockScript,
   relativeBlocksSince,
   sessionLockCellDep,
   sessionLockScript,
@@ -7,7 +12,7 @@ import {
   type SessionLockDeployment,
   type SessionLockParams,
 } from "./lock.js";
-import { assertCurrentDeployment } from "./deployment.js";
+import { assertCurrentDeployment, assertDeadlineCapable } from "./deployment.js";
 import { checkRequest, isActive, SessionPolicyError, type Session } from "./session.js";
 import { ScopeError, sessionSigner } from "./transfer.js";
 
@@ -238,7 +243,7 @@ export async function sessionLockOf(
   deployment: SessionLockDeployment,
   binding: OnChainBinding,
 ): Promise<ccc.Script> {
-  return sessionLockScript(deployment, params(session, await keyLockOf(session, client), binding));
+  return existingSessionLockScript(deployment, params(session, await keyLockOf(session, client), binding), binding.deadline);
 }
 
 const U128_MAX = (1n << 128n) - 1n;
@@ -251,8 +256,9 @@ const MAX_ORIGIN_INPUTS = 32;
  * 32..64). Nobody else can sign for those, so a planted cell never passes.
  */
 export async function ownOrigin(client: ccc.Client, cell: ccc.Cell): Promise<boolean> {
-  const args = ccc.bytesFrom(cell.cellOutput.lock.args);
-  const own = [ccc.hexFrom(args.slice(0, 32)), ccc.hexFrom(args.slice(32, 64))];
+  const args = decodeSessionArgs(cell.cellOutput.lock.args);
+  if (!args) return false; // not session-lock args: no owner or key to have made it
+  const own = [args.ownerLockHash, args.sessionLockHash];
   const inputs = (await client.getTransaction(cell.outPoint.txHash))?.transaction.inputs ?? [];
   if (!inputs.length || inputs.length > MAX_ORIGIN_INPUTS) return false;
   const spent = await Promise.all(inputs.map((i) => client.getCell(i.previousOutput)));
@@ -701,7 +707,7 @@ export async function findSessionCells(
   binding: OnChainBinding,
 ): Promise<SessionCells> {
   const keyLock = await keyLockOf(session, client);
-  const lock = sessionLockScript(deployment, params(session, keyLock, binding));
+  const lock = existingSessionLockScript(deployment, params(session, keyLock, binding), binding.deadline);
   const token = binding.token && ccc.Script.from(binding.token.type);
   const [found, keyCells] = await Promise.all([collect(client, lock, token), collect(client, keyLock)]);
   const sessionCells = await withinU128(client, found);
@@ -1047,6 +1053,20 @@ export async function warnOwnerLockBuild(
  * key cell to its owner. Create a new session (`createSession`) for each opening.
  * An expired session is refused too: the kit's spend calls would refuse it (the
  * lock itself has no expiry), and only `closeSession` would get the funds back.
+ *
+ * With `deadline` (docs/design/deadline-revoke.md), the session's args carry a
+ * deadline: after it anyone, with no signature, may send the session's cells
+ * back to the owner (`revokeExpired`), so a forgotten session does not stay
+ * spendable by its key. `"expiresAt"` writes `session.policy.expiresAt` as a
+ * timestamp deadline (in seconds); `{ at }` another time, not before
+ * `expiresAt`; `{ block }` a block number. Refused with a `SessionPolicyError`
+ * before anything is signed: a deadline in the past or out of range, a
+ * timestamp deadline before `expiresAt`, a `minInterval` under 24 (reason
+ * "deadline-terms"), and any deployment `assertDeadlineCapable` does not pass
+ * (reason "deadline-unsupported"; today's `TESTNET_DEPLOYMENT` is one: it has
+ * no return path). Off unless asked. The key can still spend within its scope
+ * after the deadline until a return commits: up to about 3 x `maxPerTx` per
+ * cell with a timestamp deadline and a keeper on every block (README).
  */
 export async function openSession(
   owner: ccc.Signer,
@@ -1058,6 +1078,8 @@ export async function openSession(
     minInterval?: bigint;
     /** A token session: put `amount` units of the xUDT `type` in it, and let one spend move at most `maxPerTx`. */
     token?: { type: ccc.ScriptLike; amount: bigint; maxPerTx: bigint };
+    /** After this, anyone may return the session's cells to the owner (see above). Off by default. */
+    deadline?: "expiresAt" | { at: Date } | { block: bigint };
     beforeSend?: (binding: OnChainBinding) => Promise<void>;
     /**
      * Called before anything is signed, once per `SessionWarning`; throw to stop the
@@ -1083,6 +1105,7 @@ export async function openSession(
     }
   }
   if (opts.minInterval !== undefined) relativeBlocksSince(opts.minInterval); // a spend must be able to meet it
+  const deadline = opts.deadline === undefined ? undefined : await deadlineSince(session, opts.deadline, opts.minInterval ?? 0n, client);
   const ownerLock = (await owner.getRecommendedAddressObj()).script;
   await assertSigningLock(ownerLock, client, opts);
   await warnOwnerLockBuild(ownerLock, client, opts.onWarning);
@@ -1106,6 +1129,7 @@ export async function openSession(
       opts.token && {
         token: { type: { codeHash: token.codeHash, hashType: token.hashType, args: token.args }, maxPerTx: opts.token.maxPerTx },
       }),
+    ...(deadline !== undefined && { deadline }),
   };
   const keyLock = await keyLockOf(session, client);
   if (recipientLockHash === keyLock.hash()) {
@@ -1118,7 +1142,13 @@ export async function openSession(
   }
   // Not a legacy lock, and its code is live on this network (audit round 2, 31 Oct).
   await assertCurrentDeployment(client, deployment);
-  const lock = sessionLockScript(deployment, params(session, keyLock, binding));
+  // Deadline-length args only under a binary known to have the return path: any
+  // other refuses them even in owner mode, freezing the cell (design, T19).
+  const capable = deadline !== undefined ? await assertDeadlineCapable(client, deployment) : undefined;
+  const lock = sessionLockScript(deployment, {
+    ...params(session, keyLock, binding),
+    ...(capable && deadline !== undefined && { deadline: { since: deadline, capable } }),
+  });
   // The same key opened before, without `onchain` on this copy (review, 24 Nov).
   for await (const _ of client.findCells({ script: keyLock, scriptType: "lock", scriptSearchMode: "exact" }, "asc", 1)) {
     throw new SessionPolicyError(
@@ -1152,6 +1182,53 @@ export async function openSession(
     await opts.beforeSend?.(funded);
   });
   return { txHash, binding: funded };
+}
+
+/** The smallest `minInterval` a session with a deadline may have (design, "T6 in detail"). */
+export const DEADLINE_MIN_INTERVAL = 24n;
+
+/** The raw since `openSession`'s `deadline` option stands for, after its checks. */
+async function deadlineSince(
+  session: Session,
+  deadline: "expiresAt" | { at: Date } | { block: bigint },
+  minInterval: bigint,
+  client: ccc.Client,
+): Promise<bigint> {
+  const refuse = (why: string) => new SessionPolicyError(`deadline refused: ${why}`, "deadline-terms");
+  if (minInterval < DEADLINE_MIN_INTERVAL) {
+    throw refuse(
+      `minInterval must be at least ${DEADLINE_MIN_INTERVAL} blocks with a deadline (it is ${minInterval}): with less, a leaked ` +
+        "key can outrace a return many times over",
+    );
+  }
+  const expiresAt = session.policy.expiresAt;
+  const timestamp = (at: Date, what: string) => {
+    if (!(at instanceof Date) || !Number.isFinite(at.getTime()) || at.getTime() <= 0) throw refuse(`${what} is not a valid time`);
+    if (at.getTime() <= Date.now()) throw refuse(`${what} is in the past`);
+    try {
+      return absoluteTimestampSince(at);
+    } catch (e) {
+      throw refuse(e instanceof Error ? e.message : String(e));
+    }
+  };
+  if (deadline === "expiresAt") return timestamp(expiresAt, "expiresAt");
+  if (typeof deadline === "object" && deadline !== null && "at" in deadline) {
+    if (deadline.at instanceof Date && Number.isFinite(expiresAt.getTime()) && deadline.at.getTime() < expiresAt.getTime()) {
+      throw refuse("a timestamp deadline before expiresAt would let anyone end the session while the browser still uses it");
+    }
+    return timestamp(deadline.at, "the deadline");
+  }
+  if (typeof deadline === "object" && deadline !== null && "block" in deadline && typeof deadline.block === "bigint") {
+    let since: bigint;
+    try {
+      since = absoluteBlockSince(deadline.block);
+    } catch (e) {
+      throw refuse(e instanceof Error ? e.message : String(e));
+    }
+    if (deadline.block <= (await client.getTip())) throw refuse(`block ${deadline.block} is not in the future`);
+    return since;
+  }
+  throw refuse('use "expiresAt", { at: Date } or { block: bigint }');
 }
 
 /**
@@ -1819,7 +1896,9 @@ async function closeOnce(
  *
  * Session-lock args begin with the owner's lock hash, so an indexer prefix search
  * on the args finds them all. Only well-formed args (80 or 112 bytes; 128 or 160
- * for a token session) are kept: a cell with malformed args would fail the lock
+ * for a token session; and, under a deployment of a binary with the deadline
+ * return path (`DEADLINE_CAPABLE_BINARIES`), the same with a deadline: 88, 120,
+ * 136 or 168) are kept: a cell with malformed args would fail the lock
  * even in owner mode, and anyone can create one with this owner's hash as a prefix
  * to block a sweep. Under `TESTNET_LEGACY_DEPLOYMENTS`, which predate token
  * sessions and cannot parse 128- or 160-byte args, only 80 or 112 bytes. Likewise a typed cell is kept only if it holds the session's
@@ -1839,6 +1918,8 @@ export async function findOwnedSessionCells(
   let xudt: XudtCode | undefined; // looked up once, at the first typed cell
   for (const deployment of [deployments].flat()) {
     const legacy = TESTNET_LEGACY_DEPLOYMENTS.some((l) => ccc.hexFrom(l.codeHash) === ccc.hexFrom(deployment.codeHash));
+    // Only these binaries parse deadline lengths; every other one refuses them even in owner mode.
+    const deadlines = ccc.hashTypeFrom(deployment.hashType) !== "type" && DEADLINE_CAPABLE_BINARIES.includes(ccc.hexFrom(deployment.codeHash));
     for await (const cell of owner.client.findCells({
       script: { codeHash: deployment.codeHash, hashType: deployment.hashType, args: ownerLock.hash() },
       scriptType: "lock",
@@ -1846,7 +1927,7 @@ export async function findOwnedSessionCells(
       withData: true,
     })) {
       if (cell.cellOutput.type && !xudt) xudt = await owner.client.getKnownScript(ccc.KnownScript.XUdt);
-      if (sweepable(cell, xudt, legacy)) cells.push(cell);
+      if (sweepable(cell, xudt, legacy, deadlines)) cells.push(cell);
     }
   }
   return withinU128(owner.client, cells);
@@ -1873,6 +1954,13 @@ export interface RecoverResult {
    * `unknown`). With nothing sent, the fault is thrown instead.
    */
   error?: SessionBalanceError | SessionPolicyError;
+  /**
+   * Sessions with a deadline whose sweep was refused because a deadline return
+   * (`revokeExpired`, anyone may send one) had already sent every one of their
+   * cells to the owner: not swept here, not failed either. Set only when there
+   * is at least one.
+   */
+  returned?: number;
   /**
    * Sweeps whose send failed and whose status could not then be looked up: each
    * may still commit, so look for its `txHash` before treating its cells as
@@ -2005,11 +2093,26 @@ export async function recoverSessions(
   };
   for (const [i, group] of groups.entries()) {
     try {
-      const sent = await sweep(group);
+      let swept = group;
+      let sent: { txHash: ccc.Hex; change?: ccc.Cell } | "returned";
+      try {
+        sent = await sweep(group);
+      } catch (e) {
+        // A deadline return may have taken some or all of these cells first (design, T11):
+        // the owner has those funds already. Sweep what is still live, once.
+        const live = deadInputs(e) && decodeSessionArgs(group[0].cellOutput.lock.args)?.deadline ? await liveOf(owner.client, group) : undefined;
+        if (!live || live.length === group.length) throw e;
+        swept = live;
+        sent = live.length ? await sweep(live) : "returned";
+      }
+      if (sent === "returned") {
+        result.returned = (result.returned ?? 0) + 1;
+        continue;
+      }
       proof = sent.change;
       result.txHashes.push(sent.txHash);
-      result.recovered += total(group);
-      result.cells += group.length;
+      result.recovered += total(swept);
+      result.cells += swept.length;
     } catch (e) {
       if (!fixed(e)) {
         // An unknown outcome may have committed: kept, not just counted (review, 26 Nov).
@@ -2031,6 +2134,12 @@ export async function recoverSessions(
   return result;
 }
 
+/** Those of `cells` the node still has live (asked, not CCC's cache). */
+async function liveOf(client: ccc.Client, cells: ccc.Cell[]): Promise<ccc.Cell[]> {
+  const live = await Promise.all(cells.map((c) => client.getCellLive(c.outPoint, false, false)));
+  return cells.filter((_, i) => !!live[i]);
+}
+
 /**
  * A session cell an owner sweep can safely include. A typed cell must hold the
  * session's own token, a plain xUDT (`assertPlainXudt`'s rules, against the
@@ -2038,18 +2147,22 @@ export async function recoverSessions(
  * any other type script can refuse to be consumed, or needs code the sweep does
  * not bring (audit, 30 Oct). Under a `legacy` deployment, token-session args
  * (128 or 160 bytes) fail to parse even in owner mode, so such a cell (anyone
- * can plant one) is left out (review, 24 Nov).
+ * can plant one) is left out (review, 24 Nov). Deadline lengths (88, 120, 136,
+ * 168) likewise, unless `deadlines`: the deployment's binary has the return
+ * path and parses them.
  */
-function sweepable(cell: ccc.Cell, xudt: XudtCode | undefined, legacy: boolean): boolean {
-  const args = ccc.bytesFrom(cell.cellOutput.lock.args);
+function sweepable(cell: ccc.Cell, xudt: XudtCode | undefined, legacy: boolean, deadlines: boolean): boolean {
+  const args = decodeSessionArgs(cell.cellOutput.lock.args);
+  if (!args) return false;
+  if (args.deadline && !deadlines) return false;
   const type = cell.cellOutput.type;
-  if (args.length === 80 || args.length === 112) return !type;
-  if (legacy || (args.length !== 128 && args.length !== 160)) return false;
+  if (!args.token) return !type;
+  if (legacy) return false;
   if (!type) return true;
   return (
     !!xudt &&
     plainXudtFault(type, xudt) === undefined &&
-    type.hash() === ccc.hexFrom(args.slice(80, 112)) &&
+    type.hash() === args.token.typeHash &&
     ccc.bytesFrom(cell.outputData).length === 16
   );
 }

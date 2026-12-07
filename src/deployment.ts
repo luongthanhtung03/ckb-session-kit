@@ -1,5 +1,11 @@
 import { ccc } from "@ckb-ccc/core";
-import { TESTNET_LEGACY_DEPLOYMENTS, type SessionLockDeployment } from "./lock.js";
+import {
+  DEADLINE_CAPABLE_BINARIES,
+  markDeadlineCapable,
+  TESTNET_LEGACY_DEPLOYMENTS,
+  type DeadlineCapable,
+  type SessionLockDeployment,
+} from "./lock.js";
 import { SessionPolicyError } from "./session.js";
 
 /**
@@ -60,6 +66,48 @@ export async function assertCurrentDeployment(client: ccc.Client, deployment: Se
     check.catch(() => byKey.delete(key));
   }
   await check;
+}
+
+/**
+ * Throws a `SessionPolicyError` (reason "deadline-unsupported") unless new
+ * cells with a deadline (88/120/136/168-byte args) may go under `deployment`;
+ * returns the `DeadlineCapable` the args builders require
+ * (docs/design/deadline-revoke.md, "Deadline-capable binaries").
+ *
+ * An allowlist, failing closed. Every binary without the return path (the
+ * deployed 0xab41…, every legacy one, any other build) refuses those lengths
+ * with error 10 before its owner-mode check, so such a cell could never be
+ * spent by anyone. So:
+ *
+ * 1. `hashType` must be `data1` or `data2` (then `codeHash` is the binary's
+ *    data hash), and `codeHash` must be on `DEADLINE_CAPABLE_BINARIES`.
+ *    `type` is refused: the code a type-id deployment runs can be upgraded
+ *    after the cell exists, to a binary without the return path.
+ * 2. The cell dep must be live on this network and hold that code, checked on
+ *    every call (not cached): one RPC call per opening.
+ *
+ * Run `assertCurrentDeployment` as well: it refuses legacy deployments.
+ */
+export async function assertDeadlineCapable(client: ccc.Client, deployment: SessionLockDeployment): Promise<DeadlineCapable> {
+  const hashType = ccc.hashTypeFrom(deployment.hashType);
+  if (hashType !== "data1" && hashType !== "data2") {
+    throw new SessionPolicyError(
+      `a deadline needs a session lock deployed by data hash (data1 or data2), not ${hashType}: under hash_type type ` +
+        "the code can be upgraded to a binary without the return path, which would freeze the session for good",
+      "deadline-unsupported",
+    );
+  }
+  const codeHash = ccc.hexFrom(deployment.codeHash);
+  if (!DEADLINE_CAPABLE_BINARIES.includes(codeHash)) {
+    throw new SessionPolicyError(
+      `this deployment of the session lock (${codeHash}) is not a binary with the deadline return path ` +
+        "(DEADLINE_CAPABLE_BINARIES): deadline args under it could never be spent, not even by the owner. Open the " +
+        "session without a deadline, or under a deployment of a deadline-capable binary",
+      "deadline-unsupported",
+    );
+  }
+  await checkCode(client, deployment);
+  return markDeadlineCapable(deployment);
 }
 
 async function checkCode(client: ccc.Client, d: SessionLockDeployment): Promise<void> {

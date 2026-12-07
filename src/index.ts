@@ -4,7 +4,15 @@ export { deserializeSession, indexedDbStore, memoryStore, serializeSession, Sess
 export type { SessionStore } from "./store.js";
 export { ScopeError, sendInScope, sessionAddress, sessionSigner } from "./transfer.js";
 export {
+  absoluteBlockSince,
+  absoluteTimestampSince,
+  DEADLINE_CAPABLE_BINARIES,
+  deadlineOf,
+  deadlineWellFormed,
+  decodeSessionArgs,
+  MAX_DEADLINE_SECONDS,
   relativeBlocksSince,
+  REVOKE_FEE_CAP,
   SESSION_LOCK_ERRORS,
   sessionLockArgs,
   sessionLockCellDep,
@@ -13,8 +21,10 @@ export {
   TESTNET_DEPLOYMENT,
   TESTNET_LEGACY_DEPLOYMENTS,
 } from "./lock.js";
-export type { SessionLockDeployment, SessionLockParams } from "./lock.js";
-export { assertCurrentDeployment } from "./deployment.js";
+export type { DeadlineCapable, SessionArgs, SessionLockDeployment, SessionLockParams } from "./lock.js";
+export { assertCurrentDeployment, assertDeadlineCapable } from "./deployment.js";
+export { deadlineState, findExpiredSessions, MAX_RETURN_INPUTS, planReturns, revokeExpired } from "./revoke.js";
+export type { AgedCell, DeadlineState, ExpiredSession, RevokeResult } from "./revoke.js";
 export {
   assertPlainXudt,
   assertSigningLock,
@@ -22,6 +32,7 @@ export {
   closeSession,
   createPayoutCells,
   DEFAULT_FUND_FEE_RATE,
+  DEADLINE_MIN_INTERVAL,
   DEFAULT_RETRY,
   deadInputs,
   findOwnedSessionCells,

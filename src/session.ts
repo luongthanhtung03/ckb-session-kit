@@ -33,6 +33,11 @@ export interface Session {
     token?: { type: { codeHash: ccc.Hex; hashType: ccc.HashType; args: ccc.Hex }; maxPerTx: bigint };
     /** The funding transaction, so a key is not forgotten while its funds are still on the way. */
     openTx?: ccc.Hex;
+    /**
+     * The deadline in the session's args (raw absolute `since`), when opened with
+     * one: after it anyone may return the session's cells to the owner.
+     */
+    deadline?: bigint;
   };
 }
 
@@ -60,6 +65,10 @@ export interface CreateOptions {
  * `cancelSubscription`, `clearPlantedCells`: the subscriber), refused before it
  * is asked to sign; connect the right wallet. From `openSubscription`:
  * "subscription-already-open", a subscription with exactly these terms is open.
+ * From `openSession` with `deadline`: "deadline-unsupported", the deployment is
+ * not a binary with the return path (`assertDeadlineCapable`); "deadline-terms",
+ * the deadline itself is refused (in the past, before `expiresAt`, out of
+ * range, or `minInterval` under 24).
  */
 export type SessionPolicyReason =
   | "payto-not-anyone-can-pay"
@@ -72,7 +81,9 @@ export type SessionPolicyReason =
   | "session-already-open"
   | "session-expired"
   | "wrong-signer"
-  | "subscription-already-open";
+  | "subscription-already-open"
+  | "deadline-unsupported"
+  | "deadline-terms";
 
 export class SessionPolicyError extends Error {
   readonly reason?: SessionPolicyReason;

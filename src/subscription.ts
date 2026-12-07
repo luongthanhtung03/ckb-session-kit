@@ -1,8 +1,11 @@
 import { ccc } from "@ckb-ccc/core";
 import {
+  decodeSessionArgs,
+  deadlineOf,
+  existingSessionLockScript,
   relativeBlocksSince,
   sessionLockCellDep,
-  sessionLockScript,
+  type SessionArgs,
   type SessionLockDeployment,
 } from "./lock.js";
 import {
@@ -69,21 +72,34 @@ export interface Subscription {
   token?: { type: { codeHash: ccc.Hex; hashType: ccc.HashType; args: ccc.Hex } };
   /** The funding transaction, when this side opened it. */
   openTx?: ccc.Hex;
+  /**
+   * The deadline in the subscription's args (raw absolute since), for a
+   * subscription whose cell carries one (120- or 168-byte args): after it anyone
+   * may return the cells to the subscriber, which ends access. `openSubscription`
+   * does not write one (an open design decision); `verifySubscription` reads it.
+   */
+  deadline?: bigint;
 }
 
 const tokenOf = (sub: Subscription): ccc.Script | undefined => sub.token && ccc.Script.from(sub.token.type);
 
 export function subscriptionLock(deployment: SessionLockDeployment, sub: Subscription): ccc.Script {
   const token = tokenOf(sub);
-  return sessionLockScript(deployment, {
-    ownerLockHash: sub.subscriberLockHash,
-    sessionLockHash: sub.chargerLockHash,
-    // In a token subscription no CKB may leave: the charger pays the fee from its own cell.
-    maxPerTx: token ? 0n : sub.price,
-    minInterval: sub.periodBlocks,
-    ...(token && { token: { typeHash: token.hash(), maxPerTx: sub.price } }),
-    recipientLockHash: sub.payToLockHash,
-  });
+  // The lock of a subscription that exists (or is opened without a deadline):
+  // a deadline here was read from a live cell's args, never chosen.
+  return existingSessionLockScript(
+    deployment,
+    {
+      ownerLockHash: sub.subscriberLockHash,
+      sessionLockHash: sub.chargerLockHash,
+      // In a token subscription no CKB may leave: the charger pays the fee from its own cell.
+      maxPerTx: token ? 0n : sub.price,
+      minInterval: sub.periodBlocks,
+      ...(token && { token: { typeHash: token.hash(), maxPerTx: sub.price } }),
+      recipientLockHash: sub.payToLockHash,
+    },
+    sub.deadline,
+  );
 }
 
 /** Throws unless the three roles and the numbers make a subscription the lock can enforce as meant. */
@@ -330,10 +346,11 @@ async function lastCharge(
   sub: Pick<Subscription, "chargerLockHash" | "subscriberLockHash">,
   tip: bigint,
   window: bigint,
-): Promise<{ charge?: { txHash: ccc.Hex; age: bigint; fetched: Created }; ownerAfter: boolean }> {
+): Promise<{ charge?: { txHash: ccc.Hex; age: bigint; fetched: Created }; ownerAfter: boolean; returned: boolean }> {
   let spends = 0;
   let created = 0;
   let ownerAfter = false;
+  let returned = false;
   for await (const t of client.findTransactionsByLock(lock, null, true, "desc", HISTORY_PAGE)) {
     const born = ccc.numFrom(t.blockNumber);
     const age = tip > born ? tip - born : 0n; // the indexer may be a block past the tip read
@@ -345,10 +362,13 @@ async function lastCharge(
     }
     if (++spends > MAX_HISTORY) throw tooManyTransactions(MAX_HISTORY);
     const { charge, fetched, inputs } = await isCharge(client, t.txHash, sub.chargerLockHash);
-    if (charge) return { charge: { txHash: t.txHash, age, fetched }, ownerAfter };
+    if (charge) return { charge: { txHash: t.txHash, age, fetched }, ownerAfter, returned };
     if (!isCleanup(fetched, inputs, sub.subscriberLockHash)) ownerAfter = true;
+    // A deadline return: every input under this lock, no subscriber and no charger. It
+    // ends access as a cancel does (design, "Library changes"); labelled for the status.
+    if (inputs?.length && inputs.every((c) => c?.cellOutput.lock.hash() === lock.hash())) returned = true;
   }
-  return { ownerAfter };
+  return { ownerAfter, returned };
 }
 
 /** Whether `p` spends a cell under `lockHash`: who took part in the transaction. */
@@ -598,9 +618,9 @@ async function subscriptionState(
   // the subscription's cells as they were (mentor review, 2 Nov), and a cancel
   // takes every cell, so whatever comes after it is younger than it anyway.
   // One block more than a period: a status counts the period's last block as paid.
-  const { charge: spent, ownerAfter } = await lastCharge(client, lock, sub, tip, sub.periodBlocks + 1n);
+  const { charge: spent, ownerAfter, returned } = await lastCharge(client, lock, sub, tip, sub.periodBlocks + 1n);
   if (nextChargeIn !== undefined && spent && sub.periodBlocks - spent.age > nextChargeIn) nextChargeIn = sub.periodBlocks - spent.age;
-  return { lock, cells, balance, tokenBalance, nextChargeIn, tip, created, ages, spent, ownerAfter };
+  return { lock, cells, balance, tokenBalance, nextChargeIn, tip, created, ages, spent, ownerAfter, returned };
 }
 
 /**
@@ -894,6 +914,13 @@ export type SubscriptionCheck =
       chargesLeft: bigint;
       /** The block until which the subscriber has paid: the block that created this cell, plus one period. */
       paidThroughBlock: bigint;
+      /**
+       * A cell with a deadline (120- or 168-byte args): after it anyone may return
+       * the cells to the subscriber, which ends access whatever was paid. Its
+       * metric and value; `disabled` when malformed (no return path, the cell
+       * behaves as one without a deadline).
+       */
+      deadline?: { since: bigint; endsAt?: { block: bigint } | { timestamp: Date; seconds: bigint }; disabled?: true };
     }
   | { ok: false; reason: string; code?: undefined }
   | ConfirmationFault;
@@ -966,38 +993,37 @@ export async function verifySubscription(
     return { ok: false, reason: "not under this deployment of the session lock" };
   }
   const token = expected.token && ccc.Script.from(expected.token);
-  const args = ccc.bytesFrom(lock.args);
+  // Any of the eight lengths decodes; a subscription is one with a payout address
+  // (112, or 120 with a deadline; a token one 160, or 168).
+  const args = decodeSessionArgs(lock.args);
   if (token) {
     if (!cell.cellOutput.type?.eq(token) || ccc.bytesFrom(cell.outputData).length < 16) {
       return { ok: false, reason: "a token subscription cell is typed with the token and holds its amount" };
     }
-    if (args.length !== 160) return { ok: false, reason: "not a token subscription: args must be 160 bytes (token, with a payout address)" };
+    if (!args?.token || !args.recipientLockHash) {
+      return { ok: false, reason: "not a token subscription: args must be 160 bytes, or 168 with a deadline (token, with a payout address)" };
+    }
   } else {
     if (cell.cellOutput.type || cell.outputData !== "0x") return { ok: false, reason: "a subscription cell carries no type and no data" };
-    if (args.length !== 112) return { ok: false, reason: "not a subscription: args must be 112 bytes (CKB, with a payout address)" };
+    if (!args || args.token || !args.recipientLockHash) {
+      return { ok: false, reason: "not a subscription: args must be 112 bytes, or 120 with a deadline (CKB, with a payout address)" };
+    }
   }
   const [chargerLock, payToLock] = await Promise.all(
     [expected.charger, expected.payTo].map(async (a) => (await ccc.Address.fromString(a, client)).script),
   );
-  const sub: Subscription = token
-    ? {
-        subscriberLockHash: ccc.hexFrom(args.slice(0, 32)),
-        chargerLockHash: ccc.hexFrom(args.slice(32, 64)),
-        price: ccc.numLeFromBytes(args.slice(112, 128)),
-        periodBlocks: ccc.numLeFromBytes(args.slice(72, 80)),
-        payToLockHash: ccc.hexFrom(args.slice(128, 160)),
-        token: { type: { codeHash: token.codeHash, hashType: token.hashType, args: token.args } },
-      }
-    : {
-        subscriberLockHash: ccc.hexFrom(args.slice(0, 32)),
-        chargerLockHash: ccc.hexFrom(args.slice(32, 64)),
-        price: ccc.numLeFromBytes(args.slice(64, 72)),
-        periodBlocks: ccc.numLeFromBytes(args.slice(72, 80)),
-        payToLockHash: ccc.hexFrom(args.slice(80, 112)),
-      };
+  const sub: Subscription = {
+    subscriberLockHash: args.ownerLockHash,
+    chargerLockHash: args.sessionLockHash,
+    price: token ? args.token!.maxPerTx : args.maxPerTx,
+    periodBlocks: args.minInterval,
+    payToLockHash: args.recipientLockHash,
+    ...(token && { token: { type: { codeHash: token.codeHash, hashType: token.hashType, args: token.args } } }),
+    ...(args.deadline && { deadline: args.deadline.since }),
+  };
   if (token) {
-    if (ccc.hexFrom(args.slice(80, 112)) !== token.hash()) return { ok: false, reason: "a different token" };
-    if (ccc.numLeFromBytes(args.slice(64, 72)) !== 0n) return { ok: false, reason: "a token subscription must let no CKB out (max_per_tx 0)" };
+    if (args.token!.typeHash !== token.hash()) return { ok: false, reason: "a different token" };
+    if (args.maxPerTx !== 0n) return { ok: false, reason: "a token subscription must let no CKB out (max_per_tx 0)" };
   }
   if (sub.chargerLockHash !== chargerLock.hash()) return { ok: false, reason: "a different charger" };
   if (sub.payToLockHash !== payToLock.hash()) return { ok: false, reason: "a different payout address" };
@@ -1045,7 +1071,14 @@ export async function verifySubscription(
     ...(token && { tokenBalance }),
     chargesLeft: chargesLeftOf(sub, lock, balance, tokenBalance),
     paidThroughBlock: created.block + sub.periodBlocks,
+    ...(args.deadline && { deadline: deadlineReport(args.deadline) }),
   };
+}
+
+/** What a deadline in a subscription's args means to its creator. */
+function deadlineReport(d: NonNullable<SessionArgs["deadline"]>): NonNullable<Extract<SubscriptionCheck, { ok: true }>["deadline"]> {
+  const endsAt = deadlineOf(d.since);
+  return endsAt ? { since: d.since, endsAt } : { since: d.since, disabled: true };
 }
 
 interface Payment {
@@ -1088,19 +1121,12 @@ async function paymentOf(
   const tokenHash = token?.hash();
   let owed = 0n;
   for (const o of tx.outputs) {
-    const args = ccc.bytesFrom(o.lock.args);
     if (o.lock.codeHash !== codeHash || o.lock.hashType !== hashType) continue;
-    if (!token && args.length === 112 && ccc.hexFrom(args.slice(80, 112)) === sub.payToLockHash) {
-      owed += ccc.numLeFromBytes(args.slice(64, 72));
-    }
-    if (
-      token &&
-      args.length === 160 &&
-      ccc.hexFrom(args.slice(80, 112)) === tokenHash &&
-      ccc.hexFrom(args.slice(128, 160)) === sub.payToLockHash
-    ) {
-      owed += ccc.numLeFromBytes(args.slice(112, 128));
-    }
+    // Subscription layouts with and without a deadline (112/120, token 160/168).
+    const args = decodeSessionArgs(o.lock.args);
+    if (!args?.recipientLockHash || args.recipientLockHash !== sub.payToLockHash) continue;
+    if (!token && !args.token) owed += args.maxPerTx;
+    if (token && args.token && args.token.typeHash === tokenHash) owed += args.token.maxPerTx;
   }
   if (owed < sub.price) owed = sub.price;
   const toPayTo = (cells: { cellOutput: ccc.CellOutput; data: ccc.HexLike }[]) =>
@@ -1150,6 +1176,12 @@ export interface SubscriptionStatus {
    * pay through once it has it, when that is past `paidThroughBlock`. Not access yet.
    */
   unconfirmedThroughBlock?: bigint;
+  /**
+   * A deadline return (anyone may send one after the deadline in a subscription's
+   * args) sent the cells back to the subscriber after the last charge. It ends
+   * access as a cancel does. Set only when true.
+   */
+  returned?: true;
 }
 
 /**
@@ -1216,7 +1248,7 @@ export async function subscriptionStatus(
   const openingFault = await depthFault(opening, "the opening");
   if (openingFault) return openingFault;
 
-  const { cells, balance, tokenBalance, nextChargeIn, tip, created, spent, ownerAfter } = await subscriptionState(
+  const { cells, balance, tokenBalance, nextChargeIn, tip, created, spent, ownerAfter, returned } = await subscriptionState(
     client,
     deployment,
     sub,
@@ -1262,6 +1294,7 @@ export async function subscriptionStatus(
       chargesLeft: chargesLeftOf(sub, lock, balance, tokenBalance),
       nextChargeIn,
       ...(unconfirmedThroughBlock !== undefined && { unconfirmedThroughBlock }),
+      ...(returned && { returned: true as const }),
     },
   };
 }

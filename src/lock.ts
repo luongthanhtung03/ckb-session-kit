@@ -278,6 +278,10 @@ export function sessionLockArgs(p: SessionLockParams): ccc.Hex {
       );
     }
   }
+  return argsBytes(p, p.deadline?.since);
+}
+
+function argsBytes(p: SessionLockParams, deadline: bigint | undefined): ccc.Hex {
   return ccc.hexFrom(
     ccc.bytesConcat(
       hash32(p.ownerLockHash, "ownerLockHash"),
@@ -286,7 +290,7 @@ export function sessionLockArgs(p: SessionLockParams): ccc.Hex {
       u64le(p.minInterval ?? 0n),
       ...(p.token === undefined ? [] : [hash32(p.token.typeHash, "token.typeHash"), u128le(p.token.maxPerTx)]),
       ...(p.recipientLockHash === undefined ? [] : [hash32(p.recipientLockHash, "recipientLockHash")]),
-      ...(p.deadline === undefined ? [] : [u64le(p.deadline.since)]),
+      ...(deadline === undefined ? [] : [u64le(deadline)]),
     ),
   );
 }
@@ -296,6 +300,18 @@ export function sessionLockScript(d: SessionLockDeployment, p: SessionLockParams
     throw new TypeError("the deadline's DeadlineCapable was checked for another deployment of the session lock");
   }
   return ccc.Script.from({ codeHash: d.codeHash, hashType: d.hashType, args: sessionLockArgs(p) });
+}
+
+/**
+ * @internal The lock of cells that already exist (to find, spend, close,
+ * charge or sweep them), with the deadline `since` their args already carry,
+ * unchecked: no new deadline args come into being here that did not exist on
+ * chain. Never used to create a session (`openSession` goes through
+ * `sessionLockScript` and `assertDeadlineCapable`). Not exported from the
+ * package index.
+ */
+export function existingSessionLockScript(d: SessionLockDeployment, p: Omit<SessionLockParams, "deadline">, deadline?: bigint): ccc.Script {
+  return ccc.Script.from({ codeHash: d.codeHash, hashType: d.hashType, args: argsBytes(p, deadline) });
 }
 
 export function sessionLockCellDep(d: SessionLockDeployment): ccc.CellDep {

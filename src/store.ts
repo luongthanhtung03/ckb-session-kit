@@ -71,6 +71,8 @@ function bindingTerms(b: NonNullable<StoredSession["onchain"]>): string {
     b.minInterval,
     b.recipientLockHash?.toLowerCase() ?? null,
     b.token ? [s(b.token.type), b.token.maxPerTx] : null,
+    // Absent before deadlines existed: null, so bindings stored then compare as before.
+    b.deadline ?? null,
   ]);
 }
 
@@ -88,6 +90,8 @@ interface StoredSession {
     recipientLockHash?: string;
     token?: { type: { codeHash: string; hashType: string; args: string }; maxPerTx: string };
     openTx?: string;
+    /** The deadline since, as a decimal string. */
+    deadline?: string;
   };
 }
 
@@ -108,6 +112,7 @@ export function serializeSession(s: Session): string {
           token: { type: s.onchain.token.type, maxPerTx: s.onchain.token.maxPerTx.toString() },
         }),
         ...(s.onchain.openTx && { openTx: s.onchain.openTx }),
+        ...(s.onchain.deadline !== undefined && { deadline: s.onchain.deadline.toString() }),
       },
     }),
   };
@@ -152,6 +157,7 @@ export function deserializeSession(json: string): Session {
           },
         }),
         ...(d.onchain.openTx && { openTx: d.onchain.openTx as ccc.Hex }),
+        ...(d.onchain.deadline !== undefined && { deadline: BigInt(d.onchain.deadline) }),
       },
     }),
   };
