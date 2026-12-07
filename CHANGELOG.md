@@ -3,11 +3,11 @@
 This project follows [semantic versioning](https://semver.org/). The session lock is
 deployed on CKB **testnet only**; there is no mainnet deployment yet.
 
-## Unreleased
+## 2.6.0 (2026-12-07)
 
-Patch: the session lock is unchanged (same code hash, no redeployment) and no
-export changes its signature incompatibly (`pickPayoutCell` takes an optional
-fifth argument). The demo on Vercel builds from the repository.
+Library only: the session lock is unchanged (same code hash, no redeployment) and no
+export changes its signature incompatibly. Minor because `pickPayoutCell` takes an
+optional fifth argument (`lastResort`). The demo on Vercel builds from the repository.
 
 ### Fixed
 - `pickPayoutCell` (top-ups) and `pickFreeCell` (a subscription charge's fee
