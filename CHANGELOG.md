@@ -3,6 +3,54 @@
 This project follows [semantic versioning](https://semver.org/). The session lock is
 deployed on CKB **testnet only**; there is no mainnet deployment yet.
 
+## Unreleased
+
+A deadline revoke path, built and tested, **not deployed**: it needs a new
+session-lock binary (new code hash), and nothing has been deployed. Sessions
+without a deadline, and every existing deployment, behave as before. Design:
+docs/design/deadline-revoke.md; implementation notes:
+docs/design/deadline-revoke-impl-notes.md.
+
+### Added
+- Session lock: return mode. Args may carry a deadline in 8 more bytes (88,
+  120, 136, 168; absolute since, block number or timestamp in seconds, never
+  epoch). With neither the owner nor the key present and a well-formed
+  deadline, the lock accepts a transaction whose inputs are all this group's
+  cells, each carrying the deadline as its since, with exactly one output under
+  the owner's lock (untyped and empty, or in a token session the token with 16
+  bytes and every unit), and a fee of at most 100,000 shannons. New errors 21
+  (deadline not reached), 22 (foreign input), 23 (bad output), 24 (fee over the
+  cap). Owner mode and session mode are unchanged; a malformed deadline disables
+  return mode only. On 80/112/128/160-byte args the new binary returns the same
+  codes as the deployed one (CKB-VM suite and an old/new differential fuzz).
+  9,448 bytes, against 7,656.
+- `openSession(..., { deadline: "expiresAt" | { at } | { block } })`, refused
+  with `SessionPolicyError` reasons `"deadline-terms"` (past, out of range,
+  before `expiresAt`, `minInterval` under `DEADLINE_MIN_INTERVAL` = 24) and
+  `"deadline-unsupported"` (a deployment `assertDeadlineCapable` does not pass,
+  which today includes `TESTNET_DEPLOYMENT`).
+- `revokeExpired`, `findExpiredSessions`, `planReturns`, `deadlineState`,
+  `MAX_RETURN_INPUTS`: keeper tools; `examples/keeper.ts`.
+- `assertDeadlineCapable`, `DEADLINE_CAPABLE_BINARIES`, type `DeadlineCapable`;
+  `sessionLockArgs` / `sessionLockScript` take `params.deadline` only with one.
+- `decodeSessionArgs` (all eight lengths, type `SessionArgs`),
+  `deadlineWellFormed`, `deadlineOf`, `absoluteTimestampSince`,
+  `absoluteBlockSince`, `MAX_DEADLINE_SECONDS`, `REVOKE_FEE_CAP`;
+  `SESSION_LOCK_ERRORS` 21-24.
+- `OnChainBinding.deadline` (stored by `serializeSession`),
+  `Subscription.deadline`, `SubscriptionCheck.deadline`,
+  `SubscriptionStatus.returned`, `RecoverResult.returned`.
+
+### Changed
+- `verifySubscription` and the payment check also accept 120/168-byte
+  subscription cells (the usual layouts plus a deadline).
+- `findOwnedSessionCells` / `recoverSessions` keep deadline-length cells only
+  under a deployment on `DEADLINE_CAPABLE_BINARIES`, and `recoverSessions`
+  counts a session a deadline return took first as `returned`, not `failed`.
+- Tests: the whole session-lock CKB-VM suite runs on the deployed binary, on
+  the new binary with legacy args, and on the new binary with malformed and
+  well-formed deadlines appended.
+
 ## 2.6.0 (2026-12-07)
 
 Library only: the session lock is unchanged (same code hash, no redeployment) and no

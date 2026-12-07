@@ -8,6 +8,11 @@ took: design, review, code, adversarial review of the code. Nothing in
 after an independent review; what it found and what changed is under "Review
 history" at the end.
 
+Update, 8 Dec 2026: implemented on branch `w11/deadline-revoke`, not deployed
+and not yet reviewed as code. What was built, the deviations and the choices
+taken on the open decisions are in
+[deadline-revoke-impl-notes.md](deadline-revoke-impl-notes.md).
+
 Proposed on CKBuilder-projects #51 (17 Nov 2026). Sources checked for this
 document: RFC 0017 (Transaction Since Precondition, `rfcs/0017-tx-valid-since`,
 read 17 Nov 2026), the CKB node's `SinceVerifier` and header verifier

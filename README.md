@@ -689,6 +689,7 @@ is confirmed.
 | recipient | yes | yes, if `scope.recipients` has one entry (`openSession` reads it from the scope) |
 | rate limit | — | yes, per cell (`min_interval` blocks) |
 | revocation | — | only by an owner transaction (`closeSession` / `recoverSessions`) |
+| deadline (not deployed yet) | — | anyone may return the funds to the owner after it, if someone does; the key keeps working until then (see below) |
 
 ### If a session key leaks
 
@@ -722,6 +723,70 @@ session](#which-wallets-can-own-a-session).
 
 A session-lock cell occupies 121 CKB (153 CKB with a recipient), so its balance
 and its change must stay above that.
+
+### Deadline revoke (built, not deployed)
+
+`expiresAt` revokes nothing on chain, and only the owner's transaction does. A
+session opened with a deadline adds a second way: once the deadline has passed,
+**anyone**, with no signature, may send the session's cells back to the owner's
+lock. A keeper (the app's server, a cron job, the owner's other device, a
+stranger) can end every expired session without the owner coming back.
+Design and review: [docs/design/deadline-revoke.md](docs/design/deadline-revoke.md),
+implementation notes: [docs/design/deadline-revoke-impl-notes.md](docs/design/deadline-revoke-impl-notes.md).
+
+```ts
+import { openSession, revokeExpired, findExpiredSessions, type SessionLockDeployment, type Session } from "ckb-session-kit";
+import { ccc } from "@ckb-ccc/core";
+
+declare const wallet: ccc.Signer, session: Session, deadlineDeployment: SessionLockDeployment;
+
+// The owner opens with a deadline (minInterval at least 24 blocks).
+await openSession(wallet, session, deadlineDeployment, { budget: 300n * 100_000_000n, minInterval: 24n, deadline: "expiresAt" });
+
+// Later, anyone: return every expired session of this owner.
+const ownerLock = (await wallet.getRecommendedAddressObj()).script;
+for (const s of await findExpiredSessions(wallet.client, deadlineDeployment, { ownerLock })) {
+  await revokeExpired(wallet.client, deadlineDeployment, { lock: s.lock, ownerLock });
+}
+```
+
+`examples/keeper.ts` does this on every new block.
+
+What the lock guarantees for a deadline D: before D, a return is refused by
+the node (the deadline is an absolute `since` every input must carry); from D
+on, a return can only spend this session's cells, into exactly one output under
+the owner's lock, untyped (in a token session, the token with every unit), less
+a fee of at most `REVOKE_FEE_CAP` (0.001 CKB) per return transaction. The owner's
+sweep works as before, at any time. A malformed deadline disables the return
+path and nothing else.
+
+What it does not do:
+
+- **It is permission, not automation.** If nobody sends a return, the session
+  stays spendable by its key, as today.
+- **The key keeps working until a return commits.** A timestamp deadline is
+  checked against the median time of the last 37 blocks, so a return becomes
+  possible a few minutes after D (about 18 blocks), not at D. A leaked key can
+  spend in that time, and can replace a pending return by paying a higher fee.
+  Per cell it can move at most
+  `max_per_tx × (1 + ceil((L + K + 11) / min_interval))`, with L the median lag
+  (18 blocks for a timestamp deadline, 0 for a block number), K the keeper's
+  delay in blocks and 11 the worst proposal and commit delay. `openSession`
+  refuses a deadline with `minInterval` under 24, which with a keeper on every
+  block gives 3 × `max_per_tx` per cell for a timestamp deadline and 2 × for a
+  block deadline. Without a rate limit the key wins every race.
+- **The owner pays the fee.** Whoever builds a return picks its fee, so plan on
+  the full 0.001 CKB per return.
+- **Not deployed.** The binary with the return path has a new code hash
+  (`DEADLINE_CAPABLE_BINARIES`) and is not on testnet or mainnet yet. Every
+  binary without it, today's testnet deployment included, refuses 88/120/136/168-byte
+  args even in owner mode, so the library writes a deadline only for a deployment
+  `assertDeadlineCapable` passes, and `openSession({ deadline })` under
+  `TESTNET_DEPLOYMENT` is refused before anything is signed. Sessions without a
+  deadline work as before under every deployment.
+
+A deadline session cell occupies 8 CKB more: 129 CKB (161 with a recipient; a
+token session 258, 290).
 
 ### If the page is compromised
 

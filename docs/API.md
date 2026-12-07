@@ -47,8 +47,10 @@ when the session was opened before; `"session-expired"` when it is past
 needs (`closeSession`: the session's owner; `chargeSubscription`: the charger;
 `cancelSubscription`, `clearPlantedCells`: the subscriber), refused before
 anything is signed. From `openSubscription`: `"subscription-already-open"` when
-a subscription with exactly these terms is open. Other policy errors leave it
-undefined.
+a subscription with exactly these terms is open. From `openSession` with
+`opts.deadline`: `"deadline-unsupported"` when the deployment is not a binary
+with the return path (`assertDeadlineCapable`), `"deadline-terms"` when the
+deadline itself is refused. Other policy errors leave it undefined.
 
 ## On-chain sessions
 
@@ -101,6 +103,23 @@ cell also holds `amount` units of the xUDT `type` (taken from the owner's
 cells, any surplus returned), and one spend may move at most `maxPerTx` units,
 enforced by the lock. Only plain xUDT is accepted (`assertPlainXudt`). A token
 session cell occupies 250 CKB (282 with a recipient).
+
+`opts.deadline: "expiresAt" | { at: Date } | { block: bigint }` writes a
+deadline into the session's args (8 more bytes: 88, 120, 136 or 168). After it,
+anyone may send the session's cells back to the owner with no signature
+(`revokeExpired`); see [Deadline revoke](#deadline-revoke). `"expiresAt"` uses
+`session.policy.expiresAt` as a timestamp deadline in seconds; `{ at }` another
+time, not before `expiresAt`; `{ block }` a block number above the tip. Off
+unless asked. Refused with `SessionPolicyError` before anything is signed:
+reason `"deadline-terms"` for a deadline in the past or out of range, a
+timestamp before `expiresAt`, or a `minInterval` under `DEADLINE_MIN_INTERVAL`
+(24); reason `"deadline-unsupported"` for any deployment `assertDeadlineCapable`
+does not pass. Today's `TESTNET_DEPLOYMENT` is one of those: no binary with the
+return path is deployed yet. The binding then carries `deadline` (the raw
+since), and every later call finds the cells by it. Each such cell occupies 8
+CKB more (129 CKB, 161 with a recipient; a token session 258, 290).
+
+`DEADLINE_MIN_INTERVAL` is that floor, 24 blocks.
 
 ### `spendInSession(session, client, deployment, binding, { to, amount | token, topUp?, memo?, beforeSend?, retry? }) → txHash`
 The session key pays, no wallet involved. Checks the scope first (`ScopeError`),
@@ -294,6 +313,13 @@ not thrown: its `SendOutcomeUnknownError`, with the `txHash` to look for, is in
 the combined sweep, the sessions are still swept one at a time, and each fails
 if the combined sweep did commit. `unknown` is absent when there is none.
 Key cells cannot be recovered without their key.
+
+With deadline sessions, `RecoverResult.returned` counts the sessions whose
+sweep was refused because a deadline return had already sent every one of
+their cells to the owner; they are not in `failed`. A session a return took in
+part is swept for what is left. `findOwnedSessionCells` keeps deadline lengths
+(88, 120, 136, 168) only under a deployment on `DEADLINE_CAPABLE_BINARIES`:
+every other binary refuses them even in owner mode.
 
 ### `findSessionCells(session, client, deployment, binding) → SessionCells`
 The live session cells and key cells of one session, with their totals
@@ -548,18 +574,119 @@ Build the lock script, its 80- or 112-byte args
 and its cell dep. With `params.token: { typeHash, maxPerTx }`, the args are 128
 or 160 bytes: `token_type_hash | max_per_tx_token (u128)` before the recipient.
 
+With `params.deadline: { since, capable }` (see `DeadlineCapable`), 8 bytes
+more at the end: 88, 120, 136 or 168.
+
 ### `relativeBlocksSince(blocks)`
 The relative block-number `since` the rate limit requires (RFC 0017).
 
 ### `SESSION_LOCK_ERRORS`, `sessionLockErrorFrom(message, sessionInputs?)`
 The lock's error codes (10 bad args … 18 type script in session mode, 19
-malformed token data, 20 token outflow over its limit) and a
+malformed token data, 20 token outflow over its limit; with the deadline
+return path also 21 deadline not reached, 22 a return with a foreign input, 23
+a bad return output, 24 a return fee over `REVOKE_FEE_CAP`) and a
 parser that pulls the code out of a node's rejection message. A code from a
 type script is not the session lock's and gives undefined; with
 `sessionInputs` (the indexes of the session cells) so does one from another
 input's lock.
 
+### `DEADLINE_CAPABLE_BINARIES`
+Data hashes of the session-lock binaries that have the deadline return path.
+The library writes deadline-length args only under one of them. It lists the
+build of the current source, which is **not deployed on any network yet**.
+
+### `assertDeadlineCapable(client, deployment) → DeadlineCapable`
+Throws `SessionPolicyError` (reason `"deadline-unsupported"`) unless
+`deployment` has `hashType` `data1` or `data2`, its `codeHash` is on
+`DEADLINE_CAPABLE_BINARIES`, and its cell dep is live and holds that code
+(checked on every call, not cached). `hashType: "type"` is refused: the code
+behind a type id can be upgraded to a binary without the return path, and every
+such binary refuses deadline lengths with error 10, owner mode included, which
+would freeze the cell. Returns the `DeadlineCapable` that `sessionLockArgs` and
+`sessionLockScript` require with `params.deadline`. `openSession` calls it.
+
+### Type: `DeadlineCapable`
+An opaque value made only by `assertDeadlineCapable`. `params.deadline:
+{ since, capable }` without one, or with any other object, makes the args
+builders throw; `sessionLockScript` also throws when it was checked for another
+deployment.
+
+### `decodeSessionArgs(args) → SessionArgs | undefined`
+Decodes session-lock args of any of the eight lengths the lock knows (80, 88,
+112, 120, 128, 136, 160, 168); undefined for any other. The length alone picks
+the layout, as in the lock. Type `SessionArgs`: `ownerLockHash`,
+`sessionLockHash`, `maxPerTx`, `minInterval`, `token?`, `recipientLockHash?`,
+`deadline?: { since, wellFormed }`.
+
+### `deadlineWellFormed(since) → boolean`, `deadlineOf(since)`, `MAX_DEADLINE_SECONDS`
+Whether the lock would use `since` as a deadline: absolute, block-number or
+timestamp metric (never epoch), reserved bits zero, value non-zero, a timestamp
+at most `MAX_DEADLINE_SECONDS` (2^35). Mirrors the lock; a deadline that is not
+well formed disables the return path and nothing else. `deadlineOf` gives
+`{ block }` or `{ timestamp, seconds }`, or undefined.
+
+### `absoluteTimestampSince(at) → bigint`, `absoluteBlockSince(block) → bigint`
+Absolute `since` values for a deadline: a timestamp in seconds (rounded up,
+refused above 2^35 s or at the epoch), or a block number from 1 to 2^56 - 1.
+
+### `REVOKE_FEE_CAP`
+100,000 shannons (0.001 CKB): the most fee a return may take, per transaction,
+enforced by the lock. In practice every return pays about this much: whoever
+builds it chooses the fee.
+
 ### Types: `SessionLockDeployment`, `SessionLockParams`
+
+## Deadline revoke
+
+A session opened with `opts.deadline` can be ended by anyone once its deadline
+has passed: a return spends only that session's cells, each with the deadline
+as its `since`, into one output under the owner's lock, less a fee of at most
+`REVOKE_FEE_CAP`, and in a token session with every token unit. The lock checks
+the deadline proof (rules R1-R5 in
+[docs/design/deadline-revoke.md](design/deadline-revoke.md)). The owner's sweep
+works as before, before and after the deadline. The key also keeps working
+until a return commits; see the README for the exposure. No binary with this
+path is deployed yet (`DEADLINE_CAPABLE_BINARIES`).
+
+### `revokeExpired(client, deployment, { lock, ownerLock }, { feeRate?, keeperDelay?, beforeSend? }?) → RevokeResult`
+Sends the cells under `lock` back to `ownerLock` (the full owner lock, whose
+hash the args hold). No signer. Checks the deadline against the chain first:
+the next block's number, or the median time of the last 37 blocks
+(`get_blockchain_info`), which trails real time by about 18 blocks. Before it,
+`{ notYet: DeadlineState }` and nothing is sent. With nothing left,
+`{ nothingFound: true }`. Otherwise the cells are split as `planReturns` does
+and the returns sent in that order; the result has `txHash` (the first),
+`txHashes`, `returned` (shannons that reached the owner), `returnedTokens?`,
+`fee`, `cells`, and `failed?` (returns refused or impossible, with why: run it
+again on the next block). Cells typed with anything but the session's token are
+left for the owner. Refused with `SessionPolicyError`: a lock not under
+`deployment`, args with no deadline or a malformed one, an `ownerLock` that
+does not hash to the args' owner, a fee above the cap at `feeRate`, an owner
+cell that does not fit in what the cells hold. If no return could be sent, the
+first failure is thrown.
+
+### `findExpiredSessions(client, deployment, { ownerLock?, limit? }?) → ExpiredSession[]`
+Session locks under `deployment` whose deadline has passed and that still hold
+cells: `{ lock, ownerLock?, cells, deadline }`. With `ownerLock`, one owner's
+(a prefix search on its lock hash); without, every session under the
+deployment, up to `limit` cells read (1000). The owner's full lock is looked
+for among the inputs of the transactions that created the cells when not given;
+without it only the owner can sweep.
+
+### `planReturns(cells, minInterval, tip, keeperDelay?) → Cell[][]`, `MAX_RETURN_INPUTS`
+How `revokeExpired` splits a session's cells (`AgedCell`: `{ cell, height? }`).
+A leaked key can still spend a cell once it is `minInterval` blocks old, and
+kills a pending return by spending any one of its inputs. So cells that stay
+young for the key until a return can commit (`height + minInterval > tip +
+keeperDelay + 11`) go first, together, in returns of up to `MAX_RETURN_INPUTS`
+(16); every other cell gets a return of its own. Pure.
+
+### `deadlineState(client, lock) → DeadlineState | undefined`
+Where a lock's deadline stands: `{ since, deadline, reached, now }`, `now` in
+the deadline's metric (the next block number, or the median time in seconds).
+Undefined without a well-formed deadline.
+
+### Types: `RevokeResult`, `ExpiredSession`, `DeadlineState`, `AgedCell`
 
 ## Paid access
 
@@ -771,6 +898,15 @@ The creating transaction (here and in `subscriptionStatus`) is read with
 `minConfirmations`, the creating transaction must be that deep, or the result is
 a `ConfirmationFault` (see "Confirmation depth").
 
+A cell with 120-byte args (or 168 for a token subscription: the usual layout
+plus a deadline) is accepted as a subscription too. The check then carries
+`deadline: { since, endsAt?, disabled? }`: after `endsAt` anyone may return
+the cells to the subscriber, which ends access whatever was paid; `disabled`
+when the deadline is malformed (no return path). `subscription.deadline` holds
+the raw since, so `subscriptionLock` and the charge and cancel calls find the
+cell. The payment check counts such cells as it counts 112/160-byte ones.
+`openSubscription` does not write a deadline (an open design decision).
+
 ### `subscriptionStatus(client, deployment, subscription, { openTx, account }, { minConfirmations? }?) → { ok, status: SubscriptionStatus }`
 For a creator's server with no database: the subscriber sends its lock hash, the
 opening's hash and its account id with every request. The opening must have paid
@@ -835,6 +971,8 @@ About how many blocks `seconds` is, from the average block time of the last
 `sample` (1000) blocks. An estimate; round up.
 
 ### Types: `Subscription`, `SubscriptionCheck`, `SubscriptionStatus`
+`SubscriptionStatus.returned` is `true` when a deadline return sent the cells
+back to the subscriber after the last charge; it ends access as a cancel does.
 `Subscription` holds the five terms as lock hashes and numbers, and no private key;
 a token subscription adds `token: { type }`, the plain script (JSON-safe as it is).
 
