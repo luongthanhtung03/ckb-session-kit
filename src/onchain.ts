@@ -399,7 +399,10 @@ export async function pickFreeCell(
   const allowed = (c: ccc.Cell) => !avoid.has(outPointKey(c.outPoint));
   const usable = cells.filter(allowed);
   const spare = lastResort.filter(allowed);
-  if (!usable.length && !spare.length) throw busy();
+  if (!usable.length && !spare.length) {
+    if (!cells.length) return undefined; // only last-resort cells, all refused before: none at all
+    throw busy();
+  }
   const cached = await cachedOutPoints(client, lock);
   const isCached = (c: ccc.Cell) => cached.has(outPointKey(c.outPoint));
   const order = [...shuffled(usable.filter((c) => !isCached(c))), ...shuffled(usable.filter(isCached))];
@@ -476,9 +479,11 @@ async function payoutCells(client: ccc.Client, lock: ccc.Script, token?: ccc.Scr
  * Tops up one cell under the anyone-can-pay `lock` in `tx`: one input, and one
  * output holding `ckb` shannons more, or with `token`, `units` more of it in a
  * cell of that token. The cell is chosen by `pickPayoutCell`, never one in
- * `avoid`; an own pending output whose transaction the node does not know is
- * only its `lastResort`. Returns the cell, or undefined when `lock` has none to
- * add to, not even such an output.
+ * `avoid`. With `lastResort` (only for a caller that retries a refused send
+ * with `rebuildOnDeadInputs`), an own pending output whose transaction the
+ * node does not know is `pickPayoutCell`'s last resort; without it, such an
+ * output is left out, as before. Returns the cell, or undefined when `lock`
+ * has none to add to.
  */
 export async function addTopUp(
   tx: ccc.Transaction,
@@ -486,9 +491,12 @@ export async function addTopUp(
   lock: ccc.Script,
   add: { ckb?: bigint; token?: ccc.Script; units?: bigint },
   avoid?: ReadonlySet<string>,
+  opts: { lastResort?: boolean } = {},
 ): Promise<ccc.Cell | undefined> {
   const { token } = add;
-  const { live, unseen } = await payoutCells(client, lock, token);
+  const sorted = await payoutCells(client, lock, token);
+  const live = sorted.live;
+  const unseen = opts.lastResort ? sorted.unseen : [];
   // A cell the payment would take past a u128 of tokens cannot be topped up (xUDT refuses it).
   const fits = (cells: ccc.Cell[]) => (token ? cells.filter((c) => tokenAmount(c.outputData) + (add.units ?? 0n) <= U128_MAX) : cells);
   const room = fits(live);
@@ -540,7 +548,11 @@ export async function withoutDeadCached(client: ccc.Client, lock: ccc.Script, ce
 
 /** `cells` sorted by `cachedCells`. */
 export type CachedCells = {
-  /** What `withoutDeadCached` keeps: every cell the indexer listed, and cached ones the node vouches for. */
+  /**
+   * What `withoutDeadCached` keeps: every cell the indexer listed, cached ones
+   * whose transaction is pending or proposed, or committed with the cell live,
+   * and cached ones the node could not be asked about.
+   */
   live: ccc.Cell[];
   /**
    * Cached cells (this client's own pending outputs) that `withoutDeadCached`
@@ -1263,7 +1275,7 @@ async function spendOnce(
     // at random among the recipient's (pickPayoutCell).
     ckbOut = request.token !== undefined ? 0n : request.amount;
     const paid = request.token !== undefined ? { token: tokenType, units: tokenOut } : { ckb: ckbOut };
-    if (!(await addTopUp(tx, client, toLock, paid, avoid))) {
+    if (!(await addTopUp(tx, client, toLock, paid, avoid, { lastResort: true }))) {
       throw new SessionBalanceError("the recipient has no anyone-can-pay cell to top up", "no-payout-cell");
     }
   } else if (request.token !== undefined) {

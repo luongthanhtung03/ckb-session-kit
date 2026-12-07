@@ -379,6 +379,8 @@ describe("an own pending output the cache check's node does not know", () => {
       // Out points a rejection named are never taken, not even as a last resort.
       const err = await pickPayoutCell(client, creator, two, new Set([key(mine.outPoint)]), [mine]).catch((e: unknown) => e);
       expect(err).toMatchObject({ reason: "payout-busy" });
+      // With no confirmed cell either: there is no candidate at all (the caller's no-payout-cell).
+      expect(await pickPayoutCell(client, creator, [], new Set([key(mine.outPoint)]), [mine])).toBeUndefined();
       vi.restoreAllMocks();
     }
     // The node cannot be asked: an unaskable confirmed cell goes first.
@@ -425,7 +427,7 @@ describe("an own pending output the cache check's node does not know", () => {
     expect(hash).toBe(p.sent[1].hash());
   });
 
-  it("stops after `attempts` however often the node refuses", async () => {
+  it("never picks an output the node refused again, even when it is listed again", async () => {
     const p = await paying(1);
     p.chain.pool.add(key(p.acpCells[0].outPoint));
     const mine = await unseenOwn(p);

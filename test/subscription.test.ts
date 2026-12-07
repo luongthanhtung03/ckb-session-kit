@@ -246,6 +246,32 @@ describe("openSubscription", () => {
     expect(sent[0].inputs[0].previousOutput.eq(last.outPoint)).toBe(true);
     expect(sent[0].outputs[1].capacity).toBe(310n * CKB);
   });
+
+  // Adversarial review, 7 Dec: an opening is not retried, so it never tops up an own pending
+  // output whose transaction the node does not know (it may not exist); it adds a new cell.
+  it("adds a new payTo cell rather than topping up an own pending output whose transaction the node does not know", async () => {
+    const { client: c0 } = fakeClient([]);
+    const r = await roles(c0);
+    const subscriberLock = (await r.subscriber.getRecommendedAddressObj()).script;
+    const own = cellOf(subscriberLock, 1000n * CKB);
+    const pending = ccc.Cell.from({ outPoint: { txHash: h("fe"), index: 1 }, cellOutput: { lock: r.payToLock, capacity: 70n * CKB }, outputData: "0x" });
+    vi.spyOn(ccc.Transaction.prototype, "completeInputsByCapacity").mockImplementation(async function (this: ccc.Transaction) {
+      this.inputs.push(ccc.CellInput.from({ previousOutput: own.outPoint }));
+      return 1 as never;
+    });
+    vi.spyOn(ccc.Transaction.prototype, "completeFeeBy").mockResolvedValue([0, false] as never);
+    const { client, sent } = fakeClient([own, pending]);
+    await client.cache.markUsable(pending);
+    const get = client.getTransactionNoCache.bind(client);
+    client.getTransactionNoCache = (async (hash: ccc.HexLike) => (ccc.hexFrom(hash) === h("fe") ? undefined : get(hash))) as never;
+    const subscriber = new ccc.SignerCkbPrivateKey(client, keys.subscriber);
+    const charger = (await r.charger.getRecommendedAddressObj()).toString();
+    await openSubscription(subscriber, d, { charger, payTo: r.payTo, price: 70n * CKB, periodBlocks: PERIOD, budget: 173n * CKB });
+    expect(sent).toHaveLength(1);
+    expect(sent[0].inputs.some((i) => i.previousOutput.eq(pending.outPoint))).toBe(false);
+    expect(sent[0].outputs[1].lock.eq(r.payToLock)).toBe(true);
+    expect(sent[0].outputs[1].capacity).toBe(70n * CKB);
+  });
 });
 
 // Review, 1 Dec, L4: verifySubscription requires the opening to spend a cell under the

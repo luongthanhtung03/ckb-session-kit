@@ -133,7 +133,7 @@ load-balanced or fallback URL) can still be the recipient's cell of a top-up,
 or a charge's fee cell, as a last resort only, where the payment would
 otherwise fail `"payout-busy"`, `"no-payout-cell"`, `"fee-busy"` or
 `"no-fee-cell"` (see `pickPayoutCell`); never for the session's own cells or
-balances.
+balances, and never in `openSubscription`, which is not retried.
 
 With `topUp`, the recipient's cell is picked by `pickPayoutCell`: a confirmed
 cell that no transaction in the node's pool spends, at random. Readers paying
@@ -443,8 +443,10 @@ made them. That transaction may have been evicted or rejected, so the output
 may never exist: one is taken only where the pick would otherwise refuse (after
 free, unaskable and unchecked cells), at random together with the own pending
 outputs above. A send built on one that does not exist is refused
-(`Unknown(OutPoint)`) and retried with that cell avoided. A top-up passes them
-itself. With none left, it throws `SessionBalanceError` `"payout-busy"` and
+(`Unknown(OutPoint)`) and retried with that cell avoided. `spendInSession` and
+`chargeSubscription`, which retry such a refusal, pass them themselves;
+`openSubscription`, which does not retry, does not (it adds a new cell
+instead). Other callers normally leave it empty. With none left, it throws `SessionBalanceError` `"payout-busy"` and
 nothing is sent; undefined when `cells` and `lastResort` are both empty.
 
 ### `MAX_PAYOUT_CELLS`, `MAX_POOL_CHECKS`

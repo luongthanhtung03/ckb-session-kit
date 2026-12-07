@@ -23,16 +23,18 @@ fifth argument). The demo on Vercel builds from the repository.
   committed), is still never taken, so a cell a pool transaction spends is never
   picked on a node that can tell. The cache check before the pick
   (`withoutDeadCached`) drops such an output when its own `get_transaction`
-  reaches the node that lacks the transaction (about half the time behind a
-  load-balanced URL), which ended the payment in `"no-payout-cell"` /
-  `"no-fee-cell"` (or a busy error). A top-up and a charge's fee pick now keep
-  that output as a last resort only (`pickPayoutCell`'s new optional
+  reaches the node that lacks the transaction (often, behind a load-balanced
+  URL), which ended the payment in `"no-payout-cell"` /
+  `"no-fee-cell"` (or a busy error). A payment's top-up (`spendInSession`) and a
+  charge's top-up and fee pick (`chargeSubscription`) now keep that output as a
+  last resort only (`pickPayoutCell`'s new optional
   `lastResort`), taken where they would otherwise refuse, after every free,
   unaskable or unchecked cell. An evicted or rejected transaction's output, the
   reason it is dropped (audit, 31 Oct), is then refused by the node with
   `Unknown(OutPoint)` and retried with that cell avoided and CCC's cache
   cleared, within `retry.attempts`. Balances, statuses, `collect` and a
-  subscription's own cells still leave it out.
+  subscription's own cells still leave it out, and so does `openSubscription`,
+  which is not retried (it adds a new cell for `payTo` instead).
 - The demo's wallet client asks `https://testnet.ckb.dev/`, then
   `https://testnet.ckbapp.dev/`, over HTTPS only (`demo/app/nodes.ts`), with
   CCC's 30 s timeout per node. CCC's default in a browser asks
