@@ -424,11 +424,12 @@ first `MAX_POOL_CHECKS` (4) are checked at once with `get_live_cell` and
 not "live"; the first free one is taken. If the node cannot be asked, an
 unchecked cell is taken. If all checked cells read not live and none is left
 unchecked, one of this client's own pending outputs among them is taken when
-`get_transaction` says the node does not know the transaction that made it
-(another node behind a load-balanced URL, or one the send has not reached yet,
+`get_transaction` gives no transaction for it ("unknown" or "rejected"; a node
+behind a load-balanced or fallback URL other than the one that took the send
 answers "unknown" for such an output whether or not it is spent; a rejected send
-is retried). A confirmed cell that reads not live, or an own output whose
-transaction the node holds or rejected, is never taken. With none left, it throws
+is retried with that cell avoided). A confirmed cell that reads not live, or an
+own output whose transaction the node holds (pending, proposed, committed), is
+never taken. With none left, it throws
 `SessionBalanceError` `"payout-busy"` and nothing is sent.
 
 ### `MAX_PAYOUT_CELLS`, `MAX_POOL_CHECKS`

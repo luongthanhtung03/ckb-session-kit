@@ -217,7 +217,7 @@ describe("picking the creator's payout cell", () => {
 });
 
 // get_live_cell with the pool reads an output of a transaction the node does not hold
-// (another node behind a load-balanced URL, or one the send has not reached) as
+// (a node behind a load-balanced or fallback URL other than the one that took the send) as
 // "unknown", the same as a spent cell (research note, 7 Dec). For this client's own
 // pending output that is no proof of spent: it must not end in a false payout-busy.
 describe("this client's own pending output, read by a node that lacks its transaction", () => {
@@ -248,8 +248,10 @@ describe("this client's own pending output, read by a node that lacks its transa
     }
   });
 
-  it("never takes it while the node holds its transaction (or rejected it) and reads it not live", async () => {
-    for (const status of ["pending", "proposed", "committed", "rejected"] as const) {
+  // A rejected transaction comes back from CKB with no transaction, which CCC turns
+  // into undefined, the same as "unknown": that case is the "takes it" one above.
+  it("never takes it while the node holds its transaction and reads it not live", async () => {
+    for (const status of ["pending", "proposed", "committed"] as const) {
       const { client, chain, creator, confirmed, mine } = await ownPending();
       chain.txs.set(mine.outPoint.txHash, txOf(status));
       const err = await pickPayoutCell(client, creator, [mine, confirmed]).catch((e: unknown) => e);

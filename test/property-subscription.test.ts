@@ -233,6 +233,10 @@ describe("chargesLeftOf (property)", () => {
  * "unseen": reads not live, and the node does not know the transaction that made
  * it (another node behind a load-balanced URL holds it). For one of this client's
  * own pending (cached) outputs that proves nothing; for a confirmed cell it is spent.
+ * The mock answers get_transaction "pending" for every other cell: on one node, a
+ * pool transaction can only spend an output whose transaction that node holds, so
+ * a cell both spent and unknown to the node is not generated (a mismatch between
+ * nodes cannot be shown by a unit test).
  */
 type State = "free" | "spent" | "unreachable" | "unseen";
 

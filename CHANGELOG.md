@@ -13,14 +13,16 @@ export changes its signature. The demo on Vercel builds from the repository.
   cell) no longer throw a false `"payout-busy"` / `"fee-busy"` when the only
   candidates left are this client's own pending outputs read by a node that does
   not hold the transaction that made them. `get_live_cell` with the pool answers
-  "unknown" for such an output (another node behind a load-balanced URL, or one
-  the send has not reached yet), the same as for a spent cell. When every cell
-  checked reads not live and none is left unchecked, an own pending output among
-  them is now taken if `get_transaction` says the node does not know its
-  transaction; a rejected send is retried as before. A confirmed cell that reads
-  not live, or an own output whose transaction the node holds (pending,
-  proposed, committed) or rejected, is still never taken, so a cell a pool
-  transaction spends is never picked on a node that can tell.
+  "unknown" for such an output (a node behind a load-balanced or fallback URL
+  other than the one that took the send), the same as for a spent cell. When
+  every cell checked reads not live and none is left unchecked, an own pending
+  output among them is now taken if `get_transaction` gives no transaction for
+  it; a rejected send is retried as before. A confirmed cell that reads not live,
+  or an own output whose transaction the node holds (pending, proposed,
+  committed), is still never taken, so a cell a pool transaction spends is never
+  picked on a node that can tell. Unchanged: the cache check before the pick
+  (`withoutDeadCached`) still drops such an output when its own
+  `get_transaction` reaches the node that lacks the transaction.
 - The demo's wallet client asks `https://testnet.ckb.dev/`, then
   `https://testnet.ckbapp.dev/`, over HTTPS only (`demo/app/nodes.ts`), with
   CCC's 30 s timeout per node. CCC's default in a browser asks

@@ -350,13 +350,13 @@ const payoutBusy = () =>
  * If the node cannot be asked, an unchecked cell is taken (a rejected send is
  * retried). If every cell checked reads not live, an unchecked one is taken if
  * any is left. Otherwise, one of this client's own pending outputs that read not
- * live is taken if the node does not know the transaction that made it
- * (`get_transaction` "unknown"): that node, maybe another one behind a
- * load-balanced URL, or one the transaction has not reached yet, cannot tell
- * whether it is spent, and a rejected send is retried. A pending output whose
- * transaction the node holds (pending, proposed or committed), or rejected, is
- * spent or gone, and a confirmed cell that reads not live is always spent: none
- * of them is ever taken. With nothing left, a `SessionBalanceError`
+ * live is taken if `get_transaction` gives no transaction for it ("unknown", or
+ * "rejected": CCC returns nothing for either): that node, maybe another one
+ * behind a load-balanced or fallback URL than the one that took the send, cannot
+ * tell whether it is spent, and a rejected send is retried with that cell
+ * avoided. A pending output whose transaction the node holds (pending, proposed
+ * or committed) is spent there, and a confirmed cell that reads not live is
+ * always spent: neither is ever taken. With nothing left, a `SessionBalanceError`
  * "payout-busy" is thrown and nothing is sent. Undefined when `cells` is empty.
  */
 export async function pickPayoutCell(
@@ -413,9 +413,12 @@ export async function pickFreeCell(
  * pool read as not live) whose transaction the node does not know: it answers
  * "unknown" for an output of a transaction it does not hold, so it says nothing
  * about whether the cell is spent. A node that holds the transaction (pending,
- * proposed or committed) answers for the cell: not live there means spent. Also
- * left out: a rejected transaction (its outputs never exist) and a node that
- * cannot be asked. Undefined when none is left.
+ * proposed or committed) answers for the cell: not live there means spent (a
+ * pool transaction can only spend an output its node can resolve). Over JSON-RPC
+ * a rejected transaction also comes back as no transaction, so its output may be
+ * taken: the send is then refused with `Unknown(OutPoint)`, retried, and that
+ * cell avoided. Left out: a status "rejected" when a client does report one, and
+ * a node that cannot be asked. Undefined when none is left.
  */
 async function unseenOwnOutput(client: ccc.Client, cells: ccc.Cell[]): Promise<ccc.Cell | undefined> {
   if (!cells.length) return undefined;
