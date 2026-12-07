@@ -669,9 +669,30 @@ first failure is thrown.
 Session locks under `deployment` whose deadline has passed and that still hold
 cells: `{ lock, ownerLock?, cells, deadline }`. With `ownerLock`, one owner's
 (a prefix search on its lock hash); without, every session under the
-deployment, up to `limit` cells read (1000). The owner's full lock is looked
-for among the inputs of the transactions that created the cells when not given;
-without it only the owner can sweep.
+deployment. Every cell under the search is read, `limit` cells per indexer
+request (default `EXPIRED_PAGE_DEFAULT`, 1000; at most `EXPIRED_PAGE_MAX`,
+10 000; a `RangeError` otherwise), following the indexer's cursor to the end.
+Only well-formed deadline args (88, 120, 136, 168 bytes) are kept, before any
+other lookup, and only under a deployment whose binary parses them (not hash
+type `type`, code hash on `DEADLINE_CAPABLE_BINARIES`): under any other the
+result is empty. The owner's full lock is looked for among the inputs of the
+transactions that created the cells when not given; without it only the owner
+can sweep.
+
+Limitation (planted cells): anyone can create cells under the deployment, of
+any length, with an owner hash they choose, and cells whose args sort first are
+read first. Without `ownerLock` they cost the keeper time (one indexer request
+per `limit` cells) but cannot hide the sessions after them. A planted session
+that looks expired is listed too; its return only sends the planter's own cells
+back to the planter. A keeper that serves known owners should pass `ownerLock`.
+
+### `findExpiredSessionsPage(client, deployment, { ownerLock?, limit?, cursor? }?) → { sessions, cursor? }`
+One page of the same search: the expired sessions among the next `limit` cells
+under the search after `cursor` (omit it for the first page). Pass the returned
+`cursor` back for the next page; it is undefined once the indexer has no more
+cells. For a keeper that spreads a large scan over several blocks. A session
+whose cells span pages is listed in each page with that page's cells;
+`revokeExpired` finds all of a session's cells itself.
 
 ### `planReturns(cells, minInterval, tip, keeperDelay?) → Cell[][]`, `MAX_RETURN_INPUTS`
 How `revokeExpired` splits a session's cells (`AgedCell`: `{ cell, height? }`).
@@ -686,7 +707,7 @@ Where a lock's deadline stands: `{ since, deadline, reached, now }`, `now` in
 the deadline's metric (the next block number, or the median time in seconds).
 Undefined without a well-formed deadline.
 
-### Types: `RevokeResult`, `ExpiredSession`, `DeadlineState`, `AgedCell`
+### Types: `RevokeResult`, `ExpiredSession`, `ExpiredSessionsPage`, `DeadlineState`, `AgedCell`
 
 ## Paid access
 

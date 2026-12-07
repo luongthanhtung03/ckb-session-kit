@@ -176,15 +176,14 @@ describe("examples/keeper.ts", () => {
   it("keepOnce sends nothing when no session has expired, and skips one whose owner lock is unknown", async () => {
     const { keepOnce } = await import("./keeper.js");
     const client = new ccc.ClientPublicTestnet();
-    const dep = { ...kit.TESTNET_DEPLOYMENT, codeHash: "0x" + "dd".repeat(32) };
-    vi.spyOn(client, "findCells").mockImplementation(async function* () {} as never);
+    // A deployment of a binary on the allowlist: under any other, findExpiredSessions lists nothing.
+    const dep = { ...kit.TESTNET_DEPLOYMENT, codeHash: kit.DEADLINE_CAPABLE_BINARIES[0], hashType: "data2" as const };
+    vi.spyOn(client, "findCellsPaged").mockResolvedValue({ cells: [], lastCursor: "0x" });
     expect(await keepOnce(client, dep, undefined, () => {})).toEqual([]);
     // One expired 88-byte session (block deadline 5) whose funding transaction cannot be found.
     const args = kit.sessionLockArgs({ ownerLockHash: "0x" + "01".repeat(32), sessionLockHash: "0x" + "02".repeat(32), maxPerTx: 1n }) + ccc.hexFrom(ccc.numLeToBytes(5n, 8)).slice(2);
     const cell = ccc.Cell.from({ outPoint: { txHash: "0x" + "ab".repeat(32), index: 0 }, cellOutput: { lock: { codeHash: dep.codeHash, hashType: "data2", args }, capacity: 200n * 100_000_000n }, outputData: "0x" });
-    vi.spyOn(client, "findCells").mockImplementation(async function* () {
-      yield cell;
-    } as never);
+    vi.spyOn(client, "findCellsPaged").mockResolvedValue({ cells: [cell], lastCursor: "0x01" });
     vi.spyOn(client, "getTip").mockResolvedValue(100n);
     vi.spyOn(client, "getTransaction").mockResolvedValue(undefined);
     const log: string[] = [];

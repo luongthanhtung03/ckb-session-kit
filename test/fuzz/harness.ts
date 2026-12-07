@@ -256,6 +256,13 @@ export function fakeClient(cells: Cells) {
   const client = Object.assign(base, {
     findCells: find,
     findCellsOnChain: find,
+    // The indexer's paging: the cursor is the index of the next cell, in insertion order.
+    findCellsPagedNoCache: async (key: Parameters<typeof filterCell>[0], _order?: string, limit?: ccc.NumLike, after?: string) => {
+      const all = cells.live().filter((c) => filterCell(key, c));
+      const start = after ? Number(after) : 0;
+      const page = all.slice(start, start + Number(limit ?? 10));
+      return { cells: page, lastCursor: ccc.numToHex(start + page.length) };
+    },
     async *findTransactionsByLock() {},
     getCell: async (op: ccc.OutPointLike) => cells.get(op),
     // The library asks the node, not CCC's cache, for these (audit round 2).

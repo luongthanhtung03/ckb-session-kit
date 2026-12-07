@@ -8,6 +8,7 @@ import {
   type SessionLockDeployment,
 } from "./lock.js";
 import { tokenAmount, tokenData, withinU128 } from "./onchain.js";
+import { deadlineLengthsParse } from "./deployment.js";
 import { SessionPolicyError } from "./session.js";
 
 /**
@@ -17,6 +18,7 @@ import { SessionPolicyError } from "./session.js";
  *
  * - `findExpiredSessions` — session locks under a deployment whose deadline has
  *   passed and that still hold cells.
+ * - `findExpiredSessionsPage` — the same, one indexer page per call, with a cursor.
  * - `revokeExpired` — builds and sends the returns for one session lock.
  * - `planReturns` — how its cells are split into returns, against a leaked key
  *   racing the return (the design's "T6 in detail").
@@ -308,12 +310,47 @@ export interface ExpiredSession {
   deadline: DeadlineState;
 }
 
+/** One page of `findExpiredSessionsPage`. */
+export interface ExpiredSessionsPage {
+  /** The expired sessions among this page's cells (a session whose cells span pages shows in each, with that page's cells). */
+  sessions: ExpiredSession[];
+  /** Pass back as `cursor` for the next page. Undefined once the indexer has no more cells under the search. */
+  cursor?: string;
+}
+
+/** The default and the largest `limit` (cells per indexer request) of the expired-session search. */
+export const EXPIRED_PAGE_DEFAULT = 1000;
+export const EXPIRED_PAGE_MAX = 10_000;
+
+interface ExpiredSearch {
+  ownerLock?: ccc.ScriptLike;
+  /** Cells read per indexer request (default `EXPIRED_PAGE_DEFAULT`, at most `EXPIRED_PAGE_MAX`). */
+  limit?: number;
+}
+
 /**
  * Session locks under `deployment` whose deadline has passed and that still
  * hold cells: what a keeper returns. With `ownerLock`, only that owner's
  * sessions (an indexer prefix search on its lock hash, which every session's
- * args begin with); without, every session under the deployment, up to
- * `limit` cells read (default 1000).
+ * args begin with); without, every session under the deployment. Every cell
+ * under the search is read, `limit` per indexer request (default 1000), page
+ * after page with the indexer's cursor, so cells that sort first cannot hide
+ * the ones after them (review L3, 8 Dec). To spread the reading over several
+ * calls (one page per block, say), use `findExpiredSessionsPage`.
+ *
+ * Cells are filtered as they are read: only well-formed deadline args (88,
+ * 120, 136 or 168 bytes) are kept, and only under a deployment whose binary
+ * parses them (`deadlineLengthsParse`: not hash type `type`, code hash on
+ * `DEADLINE_CAPABLE_BINARIES`); under any other the result is empty, since no
+ * return could be spent there.
+ *
+ * Limitation: anyone can create cells under the deployment, of any length,
+ * with an owner hash they choose. Without `ownerLock` such cells are read like
+ * any other: they cost the keeper time (a page per `limit` cells) but no
+ * longer stop it from seeing the sessions after them. A planted session that
+ * looks expired is listed, and its return only sends the planter's own cells
+ * back to the planter. A keeper that serves known owners should pass
+ * `ownerLock`.
  *
  * The owner's full lock is needed for the return's output, and the args hold
  * only its hash. With `ownerLock` given it is that; otherwise it is looked for
@@ -325,19 +362,78 @@ export interface ExpiredSession {
 export async function findExpiredSessions(
   client: ccc.Client,
   deployment: SessionLockDeployment,
-  opts: { ownerLock?: ccc.ScriptLike; limit?: number } = {},
+  opts: ExpiredSearch = {},
 ): Promise<ExpiredSession[]> {
   const ownerLock = opts.ownerLock && ccc.Script.from(opts.ownerLock);
-  const limit = opts.limit ?? 1000;
+  const limit = pageLimit(opts.limit);
+  if (!deadlineLengthsParse(deployment)) return [];
+  const cells: ccc.Cell[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await readPage(client, deployment, ownerLock, limit, cursor);
+    cells.push(...page.cells);
+    cursor = page.cursor;
+  } while (cursor !== undefined);
+  return expiredOf(client, cells, ownerLock);
+}
+
+/**
+ * One page of `findExpiredSessions`: the expired sessions among the next
+ * `limit` cells the indexer holds under the search, after `cursor` (from the
+ * previous page; omit it for the first). Returns the `cursor` for the page
+ * after, undefined once there is none. Same filtering and limitation as
+ * `findExpiredSessions`. A session whose cells span pages is listed in each
+ * with that page's cells; `revokeExpired` looks up all of a session's cells
+ * itself, so passing it `lock` and `ownerLock` is enough.
+ */
+export async function findExpiredSessionsPage(
+  client: ccc.Client,
+  deployment: SessionLockDeployment,
+  opts: ExpiredSearch & { cursor?: string } = {},
+): Promise<ExpiredSessionsPage> {
+  const ownerLock = opts.ownerLock && ccc.Script.from(opts.ownerLock);
+  const limit = pageLimit(opts.limit);
+  if (!deadlineLengthsParse(deployment)) return { sessions: [] };
+  const page = await readPage(client, deployment, ownerLock, limit, opts.cursor);
+  const sessions = await expiredOf(client, page.cells, ownerLock);
+  return { sessions, ...(page.cursor !== undefined && { cursor: page.cursor }) };
+}
+
+function pageLimit(limit: number | undefined): number {
+  const n = limit ?? EXPIRED_PAGE_DEFAULT;
+  if (!Number.isSafeInteger(n) || n < 1 || n > EXPIRED_PAGE_MAX) throw new RangeError(`limit must be an integer from 1 to ${EXPIRED_PAGE_MAX}`);
+  return n;
+}
+
+/** One indexer request: the cells with well-formed deadline args among `limit` cells after `cursor`, and the next cursor. */
+async function readPage(
+  client: ccc.Client,
+  deployment: SessionLockDeployment,
+  ownerLock: ccc.Script | undefined,
+  limit: number,
+  cursor: string | undefined,
+): Promise<{ cells: ccc.Cell[]; cursor?: string }> {
+  const res = await client.findCellsPaged(
+    {
+      script: { codeHash: deployment.codeHash, hashType: deployment.hashType, args: ownerLock ? ownerLock.hash() : "0x" },
+      scriptType: "lock",
+      scriptSearchMode: "prefix",
+      withData: true,
+    },
+    "asc",
+    limit,
+    cursor,
+  );
+  // Filtered before anything else is looked up: other lengths cost no RPC call.
+  const cells = res.cells.filter((c) => decodeSessionArgs(c.cellOutput.lock.args)?.deadline?.wellFormed);
+  // A short page is the last; a full one may be followed by an empty one.
+  return { cells, ...(res.cells.length >= limit && { cursor: res.lastCursor }) };
+}
+
+/** `cells` (well-formed deadline args) grouped by session lock, those past their deadline, with the owner's lock when found. */
+async function expiredOf(client: ccc.Client, cells: ccc.Cell[], ownerLock: ccc.Script | undefined): Promise<ExpiredSession[]> {
   const byLock = new Map<ccc.Hex, { lock: ccc.Script; args: SessionArgs; cells: ccc.Cell[] }>();
-  let read = 0;
-  for await (const cell of client.findCells({
-    script: { codeHash: deployment.codeHash, hashType: deployment.hashType, args: ownerLock ? ownerLock.hash() : "0x" },
-    scriptType: "lock",
-    scriptSearchMode: "prefix",
-    withData: true,
-  })) {
-    if (++read > limit) break;
+  for (const cell of cells) {
     const lock = cell.cellOutput.lock;
     const args = decodeSessionArgs(lock.args);
     if (!args?.deadline?.wellFormed) continue;

@@ -23,8 +23,17 @@ export {
 } from "./lock.js";
 export type { DeadlineCapable, SessionArgs, SessionLockDeployment, SessionLockParams } from "./lock.js";
 export { assertCurrentDeployment, assertDeadlineCapable } from "./deployment.js";
-export { deadlineState, findExpiredSessions, MAX_RETURN_INPUTS, planReturns, revokeExpired } from "./revoke.js";
-export type { AgedCell, DeadlineState, ExpiredSession, RevokeResult } from "./revoke.js";
+export {
+  deadlineState,
+  EXPIRED_PAGE_DEFAULT,
+  EXPIRED_PAGE_MAX,
+  findExpiredSessions,
+  findExpiredSessionsPage,
+  MAX_RETURN_INPUTS,
+  planReturns,
+  revokeExpired,
+} from "./revoke.js";
+export type { AgedCell, DeadlineState, ExpiredSession, ExpiredSessionsPage, RevokeResult } from "./revoke.js";
 export {
   assertPlainXudt,
   assertSigningLock,

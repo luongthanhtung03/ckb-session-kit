@@ -17,7 +17,8 @@ vi.mock("../src/lock.js", async (importOriginal) => {
   const { hashCkb, hexFrom } = (await import("@ckb-ccc/core")).ccc;
   // Importing anything that imports src/lock.js here would deadlock the mock.
   const capable = [hashCkb(hexFrom("0x7f454c46" + "dd".repeat(60)))];
-  return { ...actual, DEADLINE_CAPABLE_BINARIES: Object.freeze(capable) };
+  // The real list stays on it too: the CKB-VM cases below run the built binary as a deployment.
+  return { ...actual, DEADLINE_CAPABLE_BINARIES: Object.freeze([...actual.DEADLINE_CAPABLE_BINARIES, ...capable]) };
 });
 
 import { assertDeadlineCapable } from "../src/deployment.js";
@@ -40,7 +41,7 @@ import {
   type SessionLockParams,
 } from "../src/lock.js";
 import { findOwnedSessionCells, openSession, recoverSessions, sessionLockOf, type OnChainBinding } from "../src/onchain.js";
-import { findExpiredSessions, planReturns, revokeExpired } from "../src/revoke.js";
+import { findExpiredSessions, findExpiredSessionsPage, planReturns, revokeExpired } from "../src/revoke.js";
 import { createSession, SessionPolicyError, type Session } from "../src/session.js";
 import { deserializeSession, serializeSession } from "../src/store.js";
 import { CODE_CELL, FAKE_CODE, TEST_DEPLOYMENT } from "./fixtures/deployment.js";
@@ -657,6 +658,46 @@ describe.skipIf(!NEW_LOCK_CODE)("revokeExpired / findExpiredSessions, returns ve
     expect(found[0].cells).toHaveLength(2);
     expect(found[0].ownerLock?.eq(OWNER)).toBe(true);
     expect(found[0].deadline).toMatchObject({ reached: true, deadline: { block: D } });
+  });
+
+  // Review L3 (8 Dec): without ownerLock the search used to stop after `limit` cells, so
+  // cells planted to sort first hid every real session after them.
+  it("L3: without ownerLock, cells that sort first do not hide an expired session after them (paged)", async () => {
+    const { cells, client } = chain(9);
+    Object.assign(client, { getTip: async () => D + 5n });
+    const planter = h("00");
+    for (let i = 0; i < 5; i++) {
+      // Legacy lengths, and well-formed deadline sessions not yet expired, all under a planter's hash.
+      cells.add({ lock: existingSessionLockScript(dep(), { ownerLockHash: planter, sessionLockHash: KEY.hash(), maxPerTx: BigInt(i + 1) }), capacity: 100n * CKB });
+      cells.add({ lock: existingSessionLockScript(dep(), { ownerLockHash: planter, sessionLockHash: KEY.hash(), maxPerTx: BigInt(i + 1), minInterval: 24n }, 2n * D), capacity: 100n * CKB });
+    }
+    const expired = sessionLock(D);
+    cells.add({ lock: expired, capacity: 300n * CKB });
+    const found = await findExpiredSessions(client, dep(), { limit: 3 });
+    expect(found.map((s) => s.lock.hash())).toEqual([expired.hash()]);
+    // The same, one page per call: the cursor walks every cell, then ends.
+    const seen: ccc.Hex[] = [];
+    let cursor: string | undefined;
+    let pages = 0;
+    do {
+      const page = await findExpiredSessionsPage(client, dep(), { limit: 3, ...(cursor !== undefined && { cursor }) });
+      seen.push(...page.sessions.map((s) => s.lock.hash()));
+      cursor = page.cursor;
+      pages++;
+    } while (cursor !== undefined);
+    expect(seen).toEqual([expired.hash()]);
+    expect(pages).toBe(4); // 11 cells, 3 a page
+    await expect(findExpiredSessions(client, dep(), { limit: 0 })).rejects.toThrow(RangeError);
+    await expect(findExpiredSessions(client, dep(), { limit: 10_001 })).rejects.toThrow(RangeError);
+  });
+
+  it("L3: under a binary without the return path nothing is listed (no return could spend there)", async () => {
+    const { cells, client } = chain(10);
+    Object.assign(client, { getTip: async () => D + 5n });
+    const lock = existingSessionLockScript(TESTNET_DEPLOYMENT, { ownerLockHash: OWNER.hash(), sessionLockHash: KEY.hash(), maxPerTx: 1n, minInterval: 24n }, D);
+    cells.add({ lock, capacity: 300n * CKB });
+    expect(await findExpiredSessions(client, TESTNET_DEPLOYMENT, { ownerLock: OWNER })).toEqual([]);
+    expect(await findExpiredSessionsPage(client, TESTNET_DEPLOYMENT)).toEqual({ sessions: [] });
   });
 });
 
