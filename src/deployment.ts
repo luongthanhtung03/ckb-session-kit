@@ -69,6 +69,20 @@ export async function assertCurrentDeployment(client: ccc.Client, deployment: Se
 }
 
 /**
+ * Whether `deployment`'s binary parses deadline-length args (88/120/136/168
+ * bytes), so a cell that already carries them can be spent at all: not under
+ * hash_type `type` (its code can change), and `codeHash` on
+ * `DEADLINE_CAPABLE_BINARIES`. Every other binary refuses those lengths with
+ * error 10 in every mode, owner mode included: such a cell is frozen. A pure
+ * check with no RPC, for reading cells that exist (`findOwnedSessionCells`,
+ * `verifySubscription`, `subscriptionStatus`, `findExpiredSessions`); a new
+ * cell needs `assertDeadlineCapable` (review L2, 8 Dec).
+ */
+export function deadlineLengthsParse(deployment: Pick<SessionLockDeployment, "codeHash" | "hashType">): boolean {
+  return ccc.hashTypeFrom(deployment.hashType) !== "type" && DEADLINE_CAPABLE_BINARIES.includes(ccc.hexFrom(deployment.codeHash));
+}
+
+/**
  * Throws a `SessionPolicyError` (reason "deadline-unsupported") unless new
  * cells with a deadline (88/120/136/168-byte args) may go under `deployment`;
  * returns the `DeadlineCapable` the args builders require

@@ -34,7 +34,7 @@ import {
   withoutDeadCached,
   withinU128,
 } from "./onchain.js";
-import { assertCurrentDeployment } from "./deployment.js";
+import { assertCurrentDeployment, deadlineLengthsParse } from "./deployment.js";
 import { SessionPolicyError } from "./session.js";
 import { confirmationFault, minConfirmationsFrom, type ConfirmationFault } from "./confirmations.js";
 
@@ -1009,6 +1009,8 @@ export async function verifySubscription(
       return { ok: false, reason: "not a subscription: args must be 112 bytes, or 120 with a deadline (CKB, with a payout address)" };
     }
   }
+  // Only a deadline-capable binary parses these lengths; under any other the cell is frozen (review L2, 8 Dec).
+  if (args.deadline && !deadlineLengthsParse(deployment)) return { ok: false, reason: FROZEN_DEADLINE };
   const [chargerLock, payToLock] = await Promise.all(
     [expected.charger, expected.payTo].map(async (a) => (await ccc.Address.fromString(a, client)).script),
   );
@@ -1075,6 +1077,8 @@ export async function verifySubscription(
   };
 }
 
+const FROZEN_DEADLINE = "a subscription with a deadline (120- or 168-byte args) under a binary without the deadline return path: that code refuses those args in every mode, so its cells can never be charged, cancelled or swept";
+
 /** What a deadline in a subscription's args means to its creator. */
 function deadlineReport(d: NonNullable<SessionArgs["deadline"]>): NonNullable<Extract<SubscriptionCheck, { ok: true }>["deadline"]> {
   const endsAt = deadlineOf(d.since);
@@ -1120,11 +1124,14 @@ async function paymentOf(
   const token = tokenOf(sub);
   const tokenHash = token?.hash();
   let owed = 0n;
+  const deadlines = deadlineLengthsParse(deployment);
   for (const o of tx.outputs) {
     if (o.lock.codeHash !== codeHash || o.lock.hashType !== hashType) continue;
-    // Subscription layouts with and without a deadline (112/120, token 160/168).
+    // Subscription layouts with and without a deadline (112/120, token 160/168); the
+    // deadline ones only under a binary that parses them (a frozen cell is no subscription).
     const args = decodeSessionArgs(o.lock.args);
     if (!args?.recipientLockHash || args.recipientLockHash !== sub.payToLockHash) continue;
+    if (args.deadline && !deadlines) continue;
     if (!token && !args.token) owed += args.maxPerTx;
     if (token && args.token && args.token.typeHash === tokenHash) owed += args.token.maxPerTx;
   }
@@ -1227,6 +1234,7 @@ export async function subscriptionStatus(
   } catch (e) {
     return { ok: false, reason: e instanceof Error ? e.message : String(e) };
   }
+  if (sub.deadline !== undefined && !deadlineLengthsParse(deployment)) return { ok: false, reason: FROZEN_DEADLINE };
   const lock = subscriptionLock(deployment, sub);
   // One check per transaction, however many cells it made (security audit, 30 Oct).
   const checked = new Map<ccc.Hex, Promise<Payment | string>>();

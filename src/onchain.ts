@@ -2,7 +2,6 @@ import { ccc } from "@ckb-ccc/core";
 import {
   absoluteBlockSince,
   absoluteTimestampSince,
-  DEADLINE_CAPABLE_BINARIES,
   decodeSessionArgs,
   existingSessionLockScript,
   relativeBlocksSince,
@@ -12,7 +11,7 @@ import {
   type SessionLockDeployment,
   type SessionLockParams,
 } from "./lock.js";
-import { assertCurrentDeployment, assertDeadlineCapable } from "./deployment.js";
+import { assertCurrentDeployment, assertDeadlineCapable, deadlineLengthsParse } from "./deployment.js";
 import { checkRequest, isActive, SessionPolicyError, type Session } from "./session.js";
 import { ScopeError, sessionSigner } from "./transfer.js";
 
@@ -1919,7 +1918,7 @@ export async function findOwnedSessionCells(
   for (const deployment of [deployments].flat()) {
     const legacy = TESTNET_LEGACY_DEPLOYMENTS.some((l) => ccc.hexFrom(l.codeHash) === ccc.hexFrom(deployment.codeHash));
     // Only these binaries parse deadline lengths; every other one refuses them even in owner mode.
-    const deadlines = ccc.hashTypeFrom(deployment.hashType) !== "type" && DEADLINE_CAPABLE_BINARIES.includes(ccc.hexFrom(deployment.codeHash));
+    const deadlines = deadlineLengthsParse(deployment);
     for await (const cell of owner.client.findCells({
       script: { codeHash: deployment.codeHash, hashType: deployment.hashType, args: ownerLock.hash() },
       scriptType: "lock",

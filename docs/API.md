@@ -899,7 +899,12 @@ The creating transaction (here and in `subscriptionStatus`) is read with
 a `ConfirmationFault` (see "Confirmation depth").
 
 A cell with 120-byte args (or 168 for a token subscription: the usual layout
-plus a deadline) is accepted as a subscription too. The check then carries
+plus a deadline) is accepted as a subscription too, but only under a deployment
+whose binary parses those lengths (not hash type `type`, and the code hash on
+`DEADLINE_CAPABLE_BINARIES`). Under any other (today's `TESTNET_DEPLOYMENT`, the
+legacy ones) the binary refuses them in every mode, so the cell is frozen and
+the check is `ok: false`; `subscriptionStatus` with a `subscription.deadline`
+answers the same, and the payment check does not count such a cell. The check then carries
 `deadline: { since, endsAt?, disabled? }`: after `endsAt` anyone may return
 the cells to the subscriber, which ends access whatever was paid; `disabled`
 when the deadline is malformed (no return path). `subscription.deadline` holds

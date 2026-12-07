@@ -1,6 +1,15 @@
 import { ccc } from "@ckb-ccc/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { TESTNET_LEGACY_DEPLOYMENTS } from "../src/lock.js";
+
+// A stand-in code on the deadline-capable allowlist (as in test/deadline-library.test.ts);
+// TEST_DEPLOYMENT (FAKE_CODE) stays off it, like today's deployed binary.
+vi.mock("../src/lock.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/lock.js")>();
+  const { hashCkb, hexFrom } = (await import("@ckb-ccc/core")).ccc;
+  return { ...actual, DEADLINE_CAPABLE_BINARIES: Object.freeze([...actual.DEADLINE_CAPABLE_BINARIES, hashCkb(hexFrom("0x7f454c46" + "dd".repeat(60)))]) };
+});
+
+import { TESTNET_LEGACY_DEPLOYMENTS, type SessionLockDeployment } from "../src/lock.js";
 import { codeCellAt, TEST_DEPLOYMENT as d } from "./fixtures/deployment.js";
 import { SessionBalanceError } from "../src/onchain.js";
 import { SessionPolicyError } from "../src/session.js";
@@ -24,6 +33,8 @@ import {
 const CKB = 100_000_000n;
 const h = (b: string) => ("0x" + b.repeat(32)) as ccc.Hex;
 const PERIOD = 20n;
+/** A deployment of a binary with the deadline return path (on the mocked allowlist). */
+const dc: SessionLockDeployment = { ...d, codeHash: ccc.hashCkb(ccc.hexFrom("0x7f454c46" + "dd".repeat(60))) };
 
 /** One transaction in a lock's indexer history: whether it spent a cell under the lock, or only created one. */
 type Touched = { txHash: ccc.Hex; blockNumber: bigint; spent: boolean };
@@ -737,10 +748,16 @@ describe("verifySubscription", () => {
    * The cell `mutate` makes, created by a transaction that tops up the payout cell
    * by `paid` and spends a subscriber cell whose witness carries `memo`.
    */
-  async function setup(mutate: (lock: ccc.Script) => ccc.Cell, paid = 10n * CKB, memo?: ccc.Hex, extra: ccc.CellOutputLike[] = []) {
+  async function setup(
+    mutate: (lock: ccc.Script) => ccc.Cell,
+    paid = 10n * CKB,
+    memo?: ccc.Hex,
+    extra: ccc.CellOutputLike[] = [],
+    dep: SessionLockDeployment = d,
+  ) {
     const { client: c0 } = fakeClient([]);
     const r = await roles(c0);
-    const cell = mutate(subscriptionLock(d, r.sub));
+    const cell = mutate(subscriptionLock(dep, r.sub));
     const subscriberLock = (await r.subscriber.getRecommendedAddressObj()).script;
     const payIn = cellOf(r.payToLock, 200n * CKB);
     const own = cellOf(subscriberLock, 1000n * CKB);
@@ -755,7 +772,7 @@ describe("verifySubscription", () => {
     const expected = { charger, payTo: r.payTo, price: 10n * CKB, periodBlocks: PERIOD };
     return {
       check: (e: Partial<typeof expected & { account: string; minBalance: bigint; minConfirmations: number | bigint }> = {}) =>
-        verifySubscription(client, d, cell.outPoint, { ...expected, ...e }),
+        verifySubscription(client, dep, cell.outPoint, { ...expected, ...e }),
       r,
       client,
     };
@@ -828,9 +845,11 @@ describe("verifySubscription", () => {
   describe("with a deadline (120-byte args)", () => {
     const D = 5_000n;
     const withDeadline = (lock: ccc.Script, since = D) => ccc.Script.from({ ...lock, args: lock.args + ccc.hexFrom(ccc.numLeToBytes(since, 8)).slice(2) });
+    // Under a deadline-capable binary (`dc`); see the L2 cases below for any other.
+    const plain = (lock: ccc.Script) => cellOf(lock, 500n * CKB);
 
     it("accepts it, and reports the deadline as the end of access", async () => {
-      const { check, r } = await setup((lock) => cellOf(withDeadline(lock), 500n * CKB));
+      const { check, r } = await setup((lock) => cellOf(withDeadline(lock), 500n * CKB), undefined, undefined, undefined, dc);
       expect(await check()).toMatchObject({
         ok: true,
         subscription: { ...r.sub, deadline: D },
@@ -840,32 +859,53 @@ describe("verifySubscription", () => {
     });
     it("a malformed deadline: accepted, the return path reported disabled", async () => {
       const bad = (1n << 63n) | D;
-      const { check } = await setup((lock) => cellOf(withDeadline(lock, bad), 500n * CKB));
+      const { check } = await setup((lock) => cellOf(withDeadline(lock, bad), 500n * CKB), undefined, undefined, undefined, dc);
       expect(await check()).toMatchObject({ ok: true, deadline: { since: bad, disabled: true } });
     });
     it("subscriptionLock of the subscription it returns is the cell's lock (charges find it)", async () => {
-      const { check } = await setup((lock) => cellOf(withDeadline(lock), 500n * CKB));
+      const { check } = await setup((lock) => cellOf(withDeadline(lock), 500n * CKB), undefined, undefined, undefined, dc);
       const res = await check();
       if (!res.ok) throw new Error(res.reason);
-      expect(ccc.bytesFrom(subscriptionLock(d, res.subscription).args)).toHaveLength(120);
+      expect(ccc.bytesFrom(subscriptionLock(dc, res.subscription).args)).toHaveLength(120);
     });
     it("refuses a 120-byte one with another payout address or price", async () => {
       const { client: c0 } = fakeClient([]);
       const r = await roles(c0);
-      const other = withDeadline(subscriptionLock(d, { ...r.sub, payToLockHash: h("e8") }));
-      const { check } = await setup(() => cellOf(other, 500n * CKB));
+      const other = withDeadline(subscriptionLock(dc, { ...r.sub, payToLockHash: h("e8") }));
+      const { check } = await setup(() => cellOf(other, 500n * CKB), undefined, undefined, undefined, dc);
       expect(await check()).toMatchObject({ ok: false, reason: expect.stringMatching(/payout/) });
-      const dear = await setup((lock) => cellOf(withDeadline(lock), 500n * CKB));
+      const dear = await setup((lock) => cellOf(withDeadline(lock), 500n * CKB), undefined, undefined, undefined, dc);
       expect(await dear.check({ price: 11n * CKB })).toMatchObject({ ok: false, reason: expect.stringMatching(/price/) });
     });
     it("paymentOf counts a 120-byte cell for the same payout: one price for a 112 and a 120 cell is not enough", async () => {
       const { client: c0 } = fakeClient([]);
       const r = await roles(c0);
-      const other = withDeadline(subscriptionLock(d, { ...r.sub, subscriberLockHash: h("e7") }));
-      const one = await setup((lock) => cellOf(lock, 500n * CKB), 10n * CKB, undefined, [{ lock: other, capacity: 200n * CKB }]);
+      const other = withDeadline(subscriptionLock(dc, { ...r.sub, subscriberLockHash: h("e7") }));
+      const one = await setup(plain, 10n * CKB, undefined, [{ lock: other, capacity: 200n * CKB }], dc);
       expect(await one.check()).toMatchObject({ ok: false, reason: expect.stringMatching(/did not pay/) });
-      const both = await setup((lock) => cellOf(lock, 500n * CKB), 20n * CKB, undefined, [{ lock: other, capacity: 200n * CKB }]);
+      const both = await setup(plain, 20n * CKB, undefined, [{ lock: other, capacity: 200n * CKB }], dc);
       expect(await both.check()).toMatchObject({ ok: true });
+    });
+
+    // Review L2 (8 Dec): every other binary (today's deployed one, the legacy ones, this
+    // suite's TEST_DEPLOYMENT) refuses 120/168-byte args in every mode: the cell is frozen.
+    it("L2: a 120-byte cell under a binary without the return path is not a valid subscription (frozen)", async () => {
+      const { check } = await setup((lock) => cellOf(withDeadline(lock), 500n * CKB));
+      expect(await check()).toMatchObject({ ok: false, reason: expect.stringMatching(/never be charged, cancelled or swept/) });
+      for (const legacy of TESTNET_LEGACY_DEPLOYMENTS) {
+        const l = await setup((lock) => cellOf(withDeadline(lock), 500n * CKB), undefined, undefined, undefined, legacy);
+        expect(await l.check()).toMatchObject({ ok: false, reason: expect.stringMatching(/deadline return path/) });
+      }
+      // Under hash_type type, whatever the code hash: the code can change.
+      const typed = await setup((lock) => cellOf(withDeadline(lock), 500n * CKB), undefined, undefined, undefined, { ...dc, hashType: "type" });
+      expect(await typed.check()).toMatchObject({ ok: false, reason: expect.stringMatching(/deadline return path/) });
+    });
+    it("L2: the payment check does not count a frozen 120-byte cell as a subscription paid for", async () => {
+      const { client: c0 } = fakeClient([]);
+      const r = await roles(c0);
+      const frozen = withDeadline(subscriptionLock(d, { ...r.sub, subscriberLockHash: h("e7") }));
+      const one = await setup(plain, 10n * CKB, undefined, [{ lock: frozen, capacity: 200n * CKB }]);
+      expect(await one.check()).toMatchObject({ ok: true });
     });
   });
 
@@ -1005,8 +1045,18 @@ describe("subscriptionStatus (a server with no database)", () => {
         subscriptionStatus(client, d, r.sub, { openTx: OPEN, account }, options),
       /** A status that presents the stranger's `read` as the opening. */
       statusFromRead: (account = "alice") => subscriptionStatus(client, d, r.sub, { openTx: READ, account }),
+      r,
     };
   }
+
+  it("L2: a subscription with a deadline under a binary without the return path is not ok (frozen)", async () => {
+    const { client, r } = await setup();
+    const frozen = await subscriptionStatus(client, d, { ...r.sub, deadline: 5_000n }, { openTx: OPEN, account: "alice" });
+    expect(frozen).toMatchObject({ ok: false, reason: expect.stringMatching(/never be charged, cancelled or swept/) });
+    // Under a capable binary the status goes on to the opening (which made no 120-byte cell here).
+    const capable = await subscriptionStatus(client, dc, { ...r.sub, deadline: 5_000n }, { openTx: OPEN, account: "alice" });
+    expect(capable).toMatchObject({ ok: false, reason: expect.not.stringMatching(/never be charged/) });
+  });
 
   it("labels a deadline return after the last charge (returned)", async () => {
     const { status } = await setup({ history: [{ txHash: h("1d"), blockNumber: 995n, spent: true }] });
@@ -1363,10 +1413,12 @@ describe("token subscriptions", () => {
         memo?: ccc.Hex;
         extra?: (r: Roles) => ccc.CellOutputLike[];
         cell?: (lock: ccc.Script, token: ccc.Script) => ccc.Cell;
+        dep?: SessionLockDeployment;
       } = {},
     ) {
+      const dep = o.dep ?? d;
       const r = await tokenRoles(fakeClient([]).client);
-      const lock = subscriptionLock(d, r.sub);
+      const lock = subscriptionLock(dep, r.sub);
       const cell = o.cell ? o.cell(lock, r.token) : tokenCell(lock, r.token, 30n * T, 282n * CKB);
       const payIn = tokenCell(r.payToLock, r.token, 5n * T);
       const own = cellOf(r.subscriberLock, 1000n * CKB);
@@ -1387,7 +1439,7 @@ describe("token subscriptions", () => {
       };
       return {
         check: (e: Partial<typeof expected & { account: string; minBalance: bigint }> = {}) =>
-          verifySubscription(client, d, cell.outPoint, { ...expected, ...e }),
+          verifySubscription(client, dep, cell.outPoint, { ...expected, ...e }),
         r,
       };
     }
@@ -1395,7 +1447,7 @@ describe("token subscriptions", () => {
     it("accepts a 168-byte token subscription (160 + a deadline) and reports the deadline; refuses another token", async () => {
       const ts = (0b10n << 61n) | 1_800_000_000n;
       const withDeadline = (lock: ccc.Script) => ccc.Script.from({ ...lock, args: lock.args + ccc.hexFrom(ccc.numLeToBytes(ts, 8)).slice(2) });
-      const { check, r } = await setup({ cell: (lock, token) => tokenCell(withDeadline(lock), token, 30n * T, 290n * CKB) });
+      const { check, r } = await setup({ cell: (lock, token) => tokenCell(withDeadline(lock), token, 30n * T, 290n * CKB), dep: dc });
       expect(await check()).toMatchObject({
         ok: true,
         subscription: { ...r.sub, deadline: ts },
@@ -1404,6 +1456,13 @@ describe("token subscriptions", () => {
       });
       const other = ccc.Script.from({ ...r.token, args: r.token.args.slice(0, -2) + "00" });
       expect(await check({ token: other })).toMatchObject({ ok: false });
+    });
+
+    it("L2: a 168-byte token subscription under a binary without the return path is not ok (frozen)", async () => {
+      const ts = (0b10n << 61n) | 1_800_000_000n;
+      const withDeadline = (lock: ccc.Script) => ccc.Script.from({ ...lock, args: lock.args + ccc.hexFrom(ccc.numLeToBytes(ts, 8)).slice(2) });
+      const { check } = await setup({ cell: (lock, token) => tokenCell(withDeadline(lock), token, 30n * T, 290n * CKB) });
+      expect(await check()).toMatchObject({ ok: false, reason: expect.stringMatching(/never be charged, cancelled or swept/) });
     });
 
     it("accepts a token cell with exactly the terms, the first price paid in tokens", async () => {
