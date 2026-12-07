@@ -13,11 +13,15 @@
 import { ccc } from "@ckb-ccc/core";
 import { filterCell } from "@ckb-ccc/core/advanced";
 import { Resource, Verifier } from "ckb-testtool";
-import { existsSync, readFileSync } from "node:fs";
-import { TESTNET_DEPLOYMENT } from "../../src/lock.js";
+import { readFileSync } from "node:fs";
+import { deadlineWellFormed, REVOKE_FEE_CAP, TESTNET_DEPLOYMENT } from "../../src/lock.js";
+import { DEPLOYED_BINARY, NEW_BINARY, NEW_CODE, NEW_CODE_HASH, REQUIRE } from "../fixtures/lock-binaries.js";
 
-export const BINARY = "contracts/session-lock/target/riscv64imac-unknown-none-elf/release/session-lock";
-export const skipLock = !existsSync(BINARY) && !process.env.REQUIRE_LOCK_TESTS;
+/** The deployed binary (test/fixtures/lock-binaries.ts finds it by data hash, wherever it was built to). */
+export const BINARY = DEPLOYED_BINARY ?? "contracts/session-lock/target/riscv64imac-unknown-none-elf/release/session-lock";
+export const skipLock = !DEPLOYED_BINARY && !REQUIRE;
+/** The build of the current source (deadline return path), if present. */
+export const skipNewLock = !NEW_BINARY && !REQUIRE;
 export const CKB = 100_000_000n;
 export const U64_MAX = (1n << 64n) - 1n;
 export const U128_MAX = (1n << 128n) - 1n;
@@ -28,7 +32,7 @@ export const SEED = Number(process.env.FUZZ_SEED ?? 20261030);
 export const SCALE = Number(process.env.FUZZ_SCALE ?? 1);
 
 /** Codes the lock defines (main.rs `Error`), and 0. Anything else is a crash. */
-export const DEFINED_CODES = new Set([0, 1, 2, 3, 4, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
+export const DEFINED_CODES = new Set([0, 1, 2, 3, 4, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]);
 
 // ---------------------------------------------------------------------------
 // Seeded randomness (xorshift128+, BigInt-free core for speed).
@@ -115,12 +119,23 @@ const rotl = (x: number, k: number) => ((x << k) | (x >>> (32 - k))) >>> 0;
 // Running the session lock in CKB-VM.
 
 type TtTransaction = Parameters<Resource["deployCell"]>[1];
-const LOCK_CODE = existsSync(BINARY) ? ccc.hexFrom(readFileSync(BINARY)) : "0x";
+const LOCK_CODE = DEPLOYED_BINARY ? ccc.hexFrom(readFileSync(DEPLOYED_BINARY)) : "0x";
 export const LOCK_CODE_HASH = ccc.hashCkb(LOCK_CODE);
 export const DEPLOYMENT = TESTNET_DEPLOYMENT;
-if (!skipLock && LOCK_CODE_HASH !== DEPLOYMENT.codeHash) {
+if (DEPLOYED_BINARY && LOCK_CODE_HASH !== DEPLOYMENT.codeHash) {
   throw new Error("the built session lock is not the deployed one: run npm run check:lock-hash");
 }
+
+/** Which session-lock code a `Cells` store runs: the deployed one by default. */
+export interface LockCode {
+  code: ccc.Hex;
+  codeHash: ccc.Hex;
+  /** Has the deadline return path (88/120/136/168-byte args, return mode). */
+  deadline: boolean;
+}
+export const DEPLOYED_CODE: LockCode = { code: LOCK_CODE, codeHash: LOCK_CODE_HASH, deadline: false };
+export const NEW_LOCK_CODE: LockCode | undefined =
+  NEW_CODE && NEW_CODE_HASH ? { code: NEW_CODE, codeHash: NEW_CODE_HASH, deadline: true } : undefined;
 const DEP_OUT_POINT = ccc.OutPoint.from(DEPLOYMENT.cellDep.outPoint);
 const opKey = (op: ccc.OutPointLike) => ccc.OutPoint.from(op).toBytes().toString();
 
@@ -141,11 +156,14 @@ export interface LockRun {
 export class Cells {
   readonly resource = Resource.default();
   private readonly ages = new Map<string, bigint>();
-  constructor(private readonly rng: Rng) {
+  constructor(
+    private readonly rng: Rng,
+    readonly lockCode: LockCode = DEPLOYED_CODE,
+  ) {
     const dep = ccc.Cell.from({
       outPoint: DEP_OUT_POINT,
       cellOutput: { lock: ccc.Script.from({ codeHash: "0x" + "00".repeat(32), hashType: "data", args: "0x" }), capacity: 0n },
-      outputData: LOCK_CODE,
+      outputData: lockCode.code,
     });
     this.resource.cells.set(opKey(DEP_OUT_POINT), dep as never);
   }
@@ -169,6 +187,10 @@ export class Cells {
   age(txHash: ccc.Hex): bigint | undefined {
     return this.ages.get(txHash);
   }
+  /** Any script running this store's session-lock code (not under hash_type type). */
+  isSessionLock(s: ccc.Script): boolean {
+    return s.codeHash === this.lockCode.codeHash && s.hashType !== "type";
+  }
 
   /**
    * Runs every session-lock group among `tx`'s inputs in CKB-VM. Inputs must be
@@ -191,7 +213,7 @@ export class Cells {
       const cell = this.get(i.previousOutput);
       if (!cell) throw new Error(`input ${i.previousOutput.txHash}:${i.previousOutput.index} is not in the store`);
       const lock = cell.cellOutput.lock;
-      if (isSessionLock(lock) && !groups.includes(lock.hash())) {
+      if (this.isSessionLock(lock) && !groups.includes(lock.hash())) {
         groups.push(lock.hash());
         scripts.set(lock.hash(), lock);
       }
@@ -269,15 +291,23 @@ const leAt = (b: Uint8Array, at: number, n: number) => ccc.numLeFromBytes(b.slic
 /**
  * The exit code the session lock should give for its group `ownHash` (whose
  * args are `args`). Rule order follows main.rs, so the first broken rule's code
- * is the one expected.
+ * is the one expected. `deadline`: the binary has the return path
+ * (docs/design/deadline-revoke.md): four more layouts, 8 bytes longer, and
+ * return mode when neither the owner nor the key is present.
  */
-export function model(args: Uint8Array, ownHash: ccc.Hex, inputs: ModelCell[], outputs: ModelCell[]): number {
-  const layout = ({ 80: [false, false], 112: [false, true], 128: [true, false], 160: [true, true] } as const)[
-    args.length as 80
-  ];
+export function model(args: Uint8Array, ownHash: ccc.Hex, inputs: ModelCell[], outputs: ModelCell[], opts: { deadline?: boolean } = {}): number {
+  const layouts: Partial<Record<number, readonly [boolean, boolean, boolean]>> = {
+    80: [false, false, false],
+    112: [false, true, false],
+    128: [true, false, false],
+    160: [true, true, false],
+    ...(opts.deadline && { 88: [false, false, true], 120: [false, true, true], 136: [true, false, true], 168: [true, true, true] }),
+  };
+  const layout = layouts[args.length];
   // A Script over 256 bytes (args over 203) does not fit the lock's buffer: also bad args.
   if (!layout) return 10;
-  const [hasToken, hasRecipient] = layout;
+  const [hasToken, hasRecipient, hasDeadline] = layout;
+  const deadline = hasDeadline ? leAt(args, args.length - 8, 8) : undefined;
   const owner = hexAt(args, 0);
   const key = hexAt(args, 32);
   const maxPerTx = leAt(args, 64, 8);
@@ -297,7 +327,6 @@ export function model(args: Uint8Array, ownHash: ccc.Hex, inputs: ModelCell[], o
   let keyIn = 0n;
   if (recipient) for (const i of inputs) if (i.lockHash === key) keyIn = keyIn + i.capacity > U64_MAX ? U64_MAX : keyIn + i.capacity;
   if (ownerPresent) return 0;
-  if (!keyPresent) return 11;
 
   const group = inputs.filter((i) => i.lockHash === ownHash);
   type Held = { kind: "untyped" } | { kind: "token"; amount?: bigint; len: number } | { kind: "other" };
@@ -306,6 +335,45 @@ export function model(args: Uint8Array, ownHash: ccc.Hex, inputs: ModelCell[], o
     if (!token || c.typeHash !== token.typeHash) return { kind: "other" };
     return { kind: "token", len: c.data.length, ...(c.data.length >= 16 && { amount: leAt(c.data, 0, 16) }) };
   };
+
+  if (!keyPresent) {
+    // Return mode, written from the design's R1-R5, not from main.rs.
+    if (deadline === undefined || !deadlineWellFormed(deadline)) return 11;
+    if (group.length !== inputs.length) return 22; // R1
+    for (const c of group) {
+      const s = c.since ?? 0n;
+      if (s >> 56n !== deadline >> 56n || (s & ((1n << 56n) - 1n)) < (deadline & ((1n << 56n) - 1n))) return 21; // R2
+    }
+    let tokens = 0n; // R4
+    for (const c of group) {
+      const h = held(c);
+      if (!token) {
+        if (h.kind !== "untyped") return 18;
+        continue;
+      }
+      if (h.kind === "other") return 18;
+      if (h.kind === "token") {
+        if (h.amount === undefined) return 19;
+        tokens += h.amount;
+        if (tokens > U128_MAX) return 15;
+      }
+    }
+    let sum = 0n;
+    for (const c of group) {
+      sum += c.capacity;
+      if (sum > U64_MAX) return 15;
+    }
+    if (outputs.length !== 1 || outputs[0].lockHash !== owner) return 23; // R3
+    const o = outputs[0];
+    const h = held(o);
+    if (!token) {
+      if (h.kind !== "untyped" || o.data.length !== 0) return 23;
+    } else if (h.kind === "untyped") {
+      if (tokens !== 0n || o.data.length !== 0) return 23;
+    } else if (h.kind !== "token" || h.len !== 16 || h.amount! < tokens) return 23;
+    if (sum > o.capacity && sum - o.capacity > REVOKE_FEE_CAP) return 24; // R5
+    return 0;
+  }
 
   let tokenIn = 0n;
   for (const c of group) {
@@ -415,8 +483,8 @@ export function expected(cells: Cells, tx: ccc.TransactionLike): Map<ccc.Hex, nu
   const out = new Map<ccc.Hex, number>();
   for (const i of ccc.Transaction.from(tx).inputs) {
     const lock = cells.get(i.previousOutput)!.cellOutput.lock;
-    if (!isSessionLock(lock) || out.has(lock.hash())) continue;
-    out.set(lock.hash(), model(ccc.bytesFrom(lock.args), lock.hash(), inputs, outputs));
+    if (!cells.isSessionLock(lock) || out.has(lock.hash())) continue;
+    out.set(lock.hash(), model(ccc.bytesFrom(lock.args), lock.hash(), inputs, outputs, { deadline: cells.lockCode.deadline }));
   }
   return out;
 }

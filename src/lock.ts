@@ -8,6 +8,11 @@ import { ccc } from "@ckb-ccc/core";
  *
  * A token session (128 or 160 bytes) puts the token before the recipient:
  * ... | min_interval | token_type_hash 32 | max_per_tx_token u128 LE | [recipient_lock_hash 32]
+ *
+ * Any of the four may carry 8 more bytes at the very end, a deadline (u64 LE, in
+ * `since` encoding): 88, 120, 136 or 168 bytes. Only binaries with the return
+ * path (`DEADLINE_CAPABLE_BINARIES`) accept those lengths; every older binary
+ * refuses them with error 10, owner mode included (docs/design/deadline-revoke.md).
  */
 export interface SessionLockParams {
   /** Lock hash whose presence in a transaction's inputs grants owner mode. */
@@ -22,6 +27,15 @@ export interface SessionLockParams {
   recipientLockHash?: ccc.HexLike;
   /** A token session: the one xUDT type its cells may hold, and the most units one spend may move. */
   token?: { typeHash: ccc.HexLike; maxPerTx: bigint };
+  /**
+   * A deadline (docs/design/deadline-revoke.md): after it anyone may return the
+   * session's cells to the owner. `since` is the raw absolute since a return
+   * must carry (`absoluteTimestampSince`, `absoluteBlockSince`); `capable` is
+   * what `assertDeadlineCapable` returned for the deployment the script is for.
+   * Without `capable` the args builders throw: deadline-length args under a
+   * binary without the return path can never be spent, not even by the owner.
+   */
+  deadline?: { since: bigint; capable: DeadlineCapable };
 }
 
 /** Where the session lock code lives on a network. */
@@ -69,6 +83,145 @@ export const TESTNET_LEGACY_DEPLOYMENTS: SessionLockDeployment[] = [
   },
 ];
 
+/**
+ * Data hashes (blake2b-256, ckb personalization) of the session-lock binaries
+ * that have the deadline return path. Content-addressed: the same on every
+ * network. The library writes deadline-length args (88/120/136/168 bytes) only
+ * for a deployment whose code is one of these (`assertDeadlineCapable`).
+ *
+ * 0x9007…: contracts/session-lock at this release, built with rustc 1.99.0 on
+ * x86_64-pc-windows-gnu (`--release --locked`), 9,448 bytes. NOT DEPLOYED on any
+ * network yet (TODO: deploy with the maintainer's OK, then add its record as
+ * `TESTNET_DEPLOYMENT` and move today's 0xab41… to `TESTNET_LEGACY_DEPLOYMENTS`).
+ * test/deadline-revoke.test.ts fails if the build of the current source is not
+ * on this list.
+ */
+export const DEADLINE_CAPABLE_BINARIES: readonly ccc.Hex[] = Object.freeze([
+  "0x900767d9985bf164ddf4c923fa5adcb34e410505595a6a851e76c05cde45652b",
+] as ccc.Hex[]);
+
+/**
+ * Proof that `assertDeadlineCapable` checked `deployment`: its code is on
+ * `DEADLINE_CAPABLE_BINARIES` and its cell dep is live and holds that code.
+ * Only `assertDeadlineCapable` makes one; the args builders refuse any other
+ * object, so a deadline cannot be written for an unchecked deployment.
+ */
+export interface DeadlineCapable {
+  readonly deployment: SessionLockDeployment;
+}
+const capableValues = new WeakSet<object>();
+/** @internal Used by `assertDeadlineCapable` only; not exported from the package index. */
+export function markDeadlineCapable(deployment: SessionLockDeployment): DeadlineCapable {
+  const v: DeadlineCapable = Object.freeze({ deployment });
+  capableValues.add(v);
+  return v;
+}
+const sameDeployment = (a: SessionLockDeployment, b: SessionLockDeployment) =>
+  ccc.hexFrom(a.codeHash) === ccc.hexFrom(b.codeHash) && ccc.hashTypeFrom(a.hashType) === ccc.hashTypeFrom(b.hashType);
+
+/** Most shannons a deadline return may leave as its fee, per transaction (`REVOKE_FEE_CAP` in the lock). */
+export const REVOKE_FEE_CAP = 100_000n;
+
+const SINCE_VALUE_MASK = (1n << 56n) - 1n;
+const SINCE_METRIC_BLOCK = 0n;
+const SINCE_METRIC_TIMESTAMP = 0b10n;
+/** Largest timestamp deadline the lock treats as well formed, in seconds (year ~3058). */
+export const MAX_DEADLINE_SECONDS = 1n << 35n;
+
+/**
+ * Whether the lock would use `since` as a deadline: absolute, block number or
+ * timestamp metric (never epoch), reserved bits zero, value non-zero, and a
+ * timestamp of at most 2^35 seconds. Mirrors `deadline_well_formed` in the
+ * lock; a deadline that is not well formed disables the return path only.
+ */
+export function deadlineWellFormed(since: bigint): boolean {
+  if (since < 0n || since > U64_MAX) return false;
+  const value = since & SINCE_VALUE_MASK;
+  if (since >> 63n !== 0n || ((since >> 56n) & 0b11111n) !== 0n || value === 0n) return false;
+  const metric = (since >> 61n) & 0b11n;
+  if (metric === SINCE_METRIC_BLOCK) return true;
+  if (metric === SINCE_METRIC_TIMESTAMP) return value <= MAX_DEADLINE_SECONDS;
+  return false;
+}
+
+/** What a deadline means: its metric and threshold. Undefined for one that is not well formed. */
+export function deadlineOf(since: bigint): { block: bigint } | { timestamp: Date; seconds: bigint } | undefined {
+  if (!deadlineWellFormed(since)) return undefined;
+  const value = since & SINCE_VALUE_MASK;
+  return since >> 61n === SINCE_METRIC_TIMESTAMP ? { timestamp: new Date(Number(value) * 1000), seconds: value } : { block: value };
+}
+
+/**
+ * An absolute timestamp `since` (RFC 0017 metric 10) at `at`, in seconds (the
+ * node multiplies by 1000 and compares with the median time in ms), rounded up
+ * so it is never before `at`. Refuses an invalid date, one at or before the
+ * epoch, and one above 2^35 seconds.
+ */
+export function absoluteTimestampSince(at: Date): bigint {
+  const ms = at.getTime();
+  if (!Number.isFinite(ms)) throw new RangeError("not a valid date");
+  const seconds = BigInt(Math.ceil(ms / 1000));
+  if (seconds <= 0n || seconds > MAX_DEADLINE_SECONDS) throw new RangeError(`timestamp deadline out of range: ${seconds} s`);
+  return (SINCE_METRIC_TIMESTAMP << 61n) | seconds;
+}
+
+/** An absolute block-number `since` (RFC 0017 metric 00): 1 to 2^56 - 1. */
+export function absoluteBlockSince(block: bigint): bigint {
+  if (block <= 0n || block > SINCE_VALUE_MASK) throw new RangeError(`block deadline out of range: ${block}`);
+  return block;
+}
+
+/** Session-lock args, decoded. */
+export interface SessionArgs {
+  ownerLockHash: ccc.Hex;
+  sessionLockHash: ccc.Hex;
+  maxPerTx: bigint;
+  minInterval: bigint;
+  token?: { typeHash: ccc.Hex; maxPerTx: bigint };
+  recipientLockHash?: ccc.Hex;
+  /** The last 8 bytes of an 88/120/136/168-byte layout. `wellFormed` as `deadlineWellFormed`. */
+  deadline?: { since: bigint; wellFormed: boolean };
+}
+
+const LAYOUTS: Record<number, { token: boolean; recipient: boolean; deadline: boolean }> = {
+  80: { token: false, recipient: false, deadline: false },
+  88: { token: false, recipient: false, deadline: true },
+  112: { token: false, recipient: true, deadline: false },
+  120: { token: false, recipient: true, deadline: true },
+  128: { token: true, recipient: false, deadline: false },
+  136: { token: true, recipient: false, deadline: true },
+  160: { token: true, recipient: true, deadline: false },
+  168: { token: true, recipient: true, deadline: true },
+};
+
+/**
+ * Decodes session-lock args of any of the eight lengths the lock knows (80, 88,
+ * 112, 120, 128, 136, 160, 168). Undefined for any other length. Only the
+ * length decides the layout, as in the lock; a malformed deadline is decoded
+ * with `wellFormed: false`.
+ */
+export function decodeSessionArgs(args: ccc.BytesLike): SessionArgs | undefined {
+  const b = ccc.bytesFrom(args);
+  const layout = LAYOUTS[b.length];
+  if (!layout) return undefined;
+  const hex = (at: number) => ccc.hexFrom(b.slice(at, at + 32));
+  const le = (at: number, n: number) => ccc.numLeFromBytes(b.slice(at, at + n));
+  const recipientAt = layout.token ? 128 : 80;
+  const out: SessionArgs = {
+    ownerLockHash: hex(0),
+    sessionLockHash: hex(32),
+    maxPerTx: le(64, 8),
+    minInterval: le(72, 8),
+  };
+  if (layout.token) out.token = { typeHash: hex(80), maxPerTx: le(112, 16) };
+  if (layout.recipient) out.recipientLockHash = hex(recipientAt);
+  if (layout.deadline) {
+    const since = le(b.length - 8, 8);
+    out.deadline = { since, wellFormed: deadlineWellFormed(since) };
+  }
+  return out;
+}
+
 /** Error codes returned by the session lock, for reading node rejections. */
 export const SESSION_LOCK_ERRORS: Record<number, string> = {
   10: "bad args",
@@ -82,6 +235,10 @@ export const SESSION_LOCK_ERRORS: Record<number, string> = {
   18: "session cells and their change may not carry a type script (in a token session: none but the token)",
   19: "malformed token data: under 16 bytes, or token change not exactly 16",
   20: "token outflow exceeds max_per_tx_token",
+  21: "deadline not reached: a return's inputs must each carry the deadline as an absolute since (same metric, value at least the deadline)",
+  22: "a return may spend only this session's cells (no fee payer, no other session, no key cell)",
+  23: "a return must have exactly one output: the owner's lock, untyped and empty (a token session: the token, 16 bytes, every unit)",
+  24: "a return's fee exceeds REVOKE_FEE_CAP (100,000 shannons)",
 };
 
 const U64_MAX = (1n << 64n) - 1n;
@@ -107,6 +264,20 @@ function hash32(h: ccc.HexLike, name: string): Uint8Array {
 }
 
 export function sessionLockArgs(p: SessionLockParams): ccc.Hex {
+  if (p.deadline !== undefined) {
+    if (!p.deadline.capable || !capableValues.has(p.deadline.capable)) {
+      throw new TypeError(
+        "a deadline needs the value assertDeadlineCapable returned for the deployment: deadline-length args under " +
+          "a session-lock binary without the return path can never be spent, not even by the owner",
+      );
+    }
+    if (!deadlineWellFormed(p.deadline.since)) {
+      throw new RangeError(
+        `not a well-formed deadline: ${p.deadline.since} (use absoluteTimestampSince or absoluteBlockSince; epoch, ` +
+          "relative and zero deadlines are refused by the lock)",
+      );
+    }
+  }
   return ccc.hexFrom(
     ccc.bytesConcat(
       hash32(p.ownerLockHash, "ownerLockHash"),
@@ -115,11 +286,15 @@ export function sessionLockArgs(p: SessionLockParams): ccc.Hex {
       u64le(p.minInterval ?? 0n),
       ...(p.token === undefined ? [] : [hash32(p.token.typeHash, "token.typeHash"), u128le(p.token.maxPerTx)]),
       ...(p.recipientLockHash === undefined ? [] : [hash32(p.recipientLockHash, "recipientLockHash")]),
+      ...(p.deadline === undefined ? [] : [u64le(p.deadline.since)]),
     ),
   );
 }
 
 export function sessionLockScript(d: SessionLockDeployment, p: SessionLockParams): ccc.Script {
+  if (p.deadline && capableValues.has(p.deadline.capable) && !sameDeployment(p.deadline.capable.deployment, d)) {
+    throw new TypeError("the deadline's DeadlineCapable was checked for another deployment of the session lock");
+  }
   return ccc.Script.from({ codeHash: d.codeHash, hashType: d.hashType, args: sessionLockArgs(p) });
 }
 
