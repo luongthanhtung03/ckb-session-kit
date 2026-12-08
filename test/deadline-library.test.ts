@@ -24,6 +24,7 @@ vi.mock("../src/lock.js", async (importOriginal) => {
 import { assertDeadlineCapable } from "../src/deployment.js";
 import {
   absoluteBlockSince,
+  DEADLINE_CAPABLE_BINARIES,
   absoluteTimestampSince,
   deadlineOf,
   deadlineWellFormed,
@@ -183,8 +184,9 @@ describe("assertDeadlineCapable: an allowlist, failing closed", () => {
     const live = vi.spyOn(c, "getCellLive").mockImplementation(async (op) => cellAt(cells)(op));
     return { c, live };
   };
-  it("refuses today's TESTNET_DEPLOYMENT (0xab41..., no return path)", async () => {
-    await expect(assertDeadlineCapable(client([]).c, TESTNET_DEPLOYMENT)).rejects.toMatchObject({ reason: "deadline-unsupported" });
+  it("lists TESTNET_DEPLOYMENT (0x9007..., deployed 8 Dec 2026) and none of the legacy ones", () => {
+    expect(DEADLINE_CAPABLE_BINARIES).toContain(ccc.hexFrom(TESTNET_DEPLOYMENT.codeHash));
+    for (const d of TESTNET_LEGACY_DEPLOYMENTS) expect(DEADLINE_CAPABLE_BINARIES).not.toContain(ccc.hexFrom(d.codeHash));
   });
   it.each(TESTNET_LEGACY_DEPLOYMENTS.map((d) => [ccc.hexFrom(d.codeHash).slice(0, 10), d] as const))("refuses legacy %s", async (_, d) => {
     await expect(assertDeadlineCapable(client([]).c, d)).rejects.toMatchObject({ reason: "deadline-unsupported" });
@@ -245,8 +247,8 @@ describe("openSession({ deadline })", () => {
     return { ...o, result, session };
   };
 
-  it("deadline + TESTNET_DEPLOYMENT of today: refused, nothing sent", async () => {
-    const r = await open(TESTNET_DEPLOYMENT, { deadline: "expiresAt" }, [ccc.Cell.from({ ...CODE_CELL, outputData: "0x7f454c46" })]);
+  it("deadline + the previous deployment (0xab41, legacy): refused, nothing sent", async () => {
+    const r = await open(TESTNET_LEGACY_DEPLOYMENTS[0], { deadline: "expiresAt" }, [ccc.Cell.from({ ...CODE_CELL, outputData: "0x7f454c46" })]);
     expect(r.result).toBeInstanceOf(SessionPolicyError);
     expect(r.sent).toHaveLength(0);
   });
@@ -443,8 +445,8 @@ describe("findOwnedSessionCells / recoverSessions with deadline lengths", () => 
     const cells = [cellUnder(1, lockWith(CAPABLE, (1n << 63n) | 7n))];
     expect(await findOwnedSessionCells(fakeOwner(cells).owner, CAPABLE)).toHaveLength(1);
   });
-  it("under any other binary (today's deployment, legacy), deadline lengths are left out: that code refuses them even in owner mode", async () => {
-    for (const d of [TESTNET_DEPLOYMENT, ...TESTNET_LEGACY_DEPLOYMENTS]) {
+  it("under any other binary (the legacy deployments), deadline lengths are left out: that code refuses them even in owner mode", async () => {
+    for (const d of TESTNET_LEGACY_DEPLOYMENTS) {
       const cells = [cellUnder(1, lockWith(d, 1000n)), cellUnder(2, lockWith(d, undefined))];
       const found = await findOwnedSessionCells(fakeOwner(cells).owner, d);
       expect(found.map((c) => ccc.bytesFrom(c.cellOutput.lock.args).length)).toEqual([80]);
@@ -677,7 +679,7 @@ describe.skipIf(!NEW_LOCK_CODE)("revokeExpired / findExpiredSessions, returns ve
     const legacyArgs = existingSessionLockScript(dep(), { ownerLockHash: OWNER.hash(), sessionLockHash: KEY.hash(), maxPerTx: 1n });
     await expect(revokeExpired(client, dep(), { lock: legacyArgs, ownerLock: OWNER })).rejects.toThrow(/no deadline/);
     await expect(revokeExpired(client, dep(), { lock: sessionLock((1n << 63n) | D), ownerLock: OWNER })).rejects.toThrow(/malformed/);
-    await expect(revokeExpired(client, TESTNET_DEPLOYMENT, { lock: sessionLock(D), ownerLock: OWNER })).rejects.toThrow(/deployment/);
+    await expect(revokeExpired(client, TESTNET_LEGACY_DEPLOYMENTS[0], { lock: sessionLock(D), ownerLock: OWNER })).rejects.toThrow(/deployment/);
   });
 
   it("a fee rate whose fee is above REVOKE_FEE_CAP is refused locally, nothing sent", async () => {
@@ -749,10 +751,10 @@ describe.skipIf(!NEW_LOCK_CODE)("revokeExpired / findExpiredSessions, returns ve
   it("L3: under a binary without the return path nothing is listed (no return could spend there)", async () => {
     const { cells, client } = chain(10);
     Object.assign(client, { getTip: async () => D + 5n });
-    const lock = existingSessionLockScript(TESTNET_DEPLOYMENT, { ownerLockHash: OWNER.hash(), sessionLockHash: KEY.hash(), maxPerTx: 1n, minInterval: 24n }, D);
+    const lock = existingSessionLockScript(TESTNET_LEGACY_DEPLOYMENTS[0], { ownerLockHash: OWNER.hash(), sessionLockHash: KEY.hash(), maxPerTx: 1n, minInterval: 24n }, D);
     cells.add({ lock, capacity: 300n * CKB });
-    expect(await findExpiredSessions(client, TESTNET_DEPLOYMENT, { ownerLock: OWNER })).toEqual([]);
-    expect(await findExpiredSessionsPage(client, TESTNET_DEPLOYMENT)).toEqual({ sessions: [] });
+    expect(await findExpiredSessions(client, TESTNET_LEGACY_DEPLOYMENTS[0], { ownerLock: OWNER })).toEqual([]);
+    expect(await findExpiredSessionsPage(client, TESTNET_LEGACY_DEPLOYMENTS[0])).toEqual({ sessions: [] });
   });
 });
 

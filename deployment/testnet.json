@@ -1,14 +1,14 @@
 {
   "network": "testnet",
-  "codeHash": "0xab419466529ea479590d4be7b23580ce2ddc640ba902735c9ad9a22dc64c08ce",
+  "codeHash": "0x900767d9985bf164ddf4c923fa5adcb34e410505595a6a851e76c05cde45652b",
   "hashType": "data2",
   "cellDep": {
     "outPoint": {
-      "txHash": "0xf3098bdb9a7bb1c500990be0f1159b7e66f507fef6b7a4f904046024284877f2",
+      "txHash": "0x33675bdaab6590e3b6ca071c0bfc35e301850fbcfbc5792fbe74ce0859f35360",
       "index": "0x0"
     },
     "depType": "code"
   },
-  "binaryBytes": 7656,
-  "deployedAt": "2026-10-14T05:31:49.334Z"
+  "binaryBytes": 9448,
+  "deployedAt": "2026-12-08T13:22:47.343Z"
 }

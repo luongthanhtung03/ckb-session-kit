@@ -17,7 +17,7 @@ import { DEFAULT_SCRIPT_ALWAYS_SUCCESS, Resource, Verifier } from "ckb-testtool"
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { DEADLINE_CAPABLE_BINARIES } from "../src/lock.js";
-import { DEPLOYED_BINARY, NEW_BINARY, NEW_CODE_HASH, REQUIRE } from "./fixtures/lock-binaries.js";
+import { PREVIOUS_BINARY, NEW_BINARY, NEW_CODE_HASH, REQUIRE } from "./fixtures/lock-binaries.js";
 
 const E = {
   BAD_ARGS: 10,
@@ -453,11 +453,11 @@ describe.skipIf(!NEW_BINARY)("session lock, return mode (deadline revoke)", () =
   });
 
   describe("the deployed binary on deadline lengths (why the library allowlists binaries, T19)", () => {
-    it.skipIf(!DEPLOYED_BINARY).each([
+    it.skipIf(!PREVIOUS_BINARY).each([
       ["88", { deadline: D }],
       ["168", { deadline: D, token: 10n, recipient: true }],
     ] as [string, Shape][])("%s-byte args: 10 even in owner mode: such a cell is frozen for good", async (_, shape) => {
-      const { verifier, hashes } = build(shape, [S(200n * CKB, 0n), { lock: "owner", capacity: 61n * CKB }], [OWNER_OUT(261n * CKB)], DEPLOYED_BINARY);
+      const { verifier, hashes } = build(shape, [S(200n * CKB, 0n), { lock: "owner", capacity: 61n * CKB }], [OWNER_OUT(261n * CKB)], PREVIOUS_BINARY);
       await verifier.verifyFailure(E.BAD_ARGS, false, { codeHash: hashes.session });
     });
   });
@@ -478,7 +478,7 @@ describe.skipIf(!NEW_BINARY)("session lock, return mode (deadline revoke)", () =
       ];
       figures["session spend, new binary, 80 B"] = (await run("session", ...spend({}))).cycles;
       figures["session spend, new binary, 88 B"] = (await run("session", ...spend({ deadline: D }))).cycles;
-      if (DEPLOYED_BINARY) figures["session spend, deployed binary, 80 B"] = (await run("session", ...spend({}), DEPLOYED_BINARY)).cycles;
+      if (PREVIOUS_BINARY) figures["session spend, deployed binary, 80 B"] = (await run("session", ...spend({}), PREVIOUS_BINARY)).cycles;
       if (process.env.PRINT_CYCLES) process.stderr.write(`session-lock cycles: ${JSON.stringify(figures)}
 `);
       for (const [k, v] of Object.entries(figures)) {

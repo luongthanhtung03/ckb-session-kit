@@ -6,17 +6,20 @@
  * suite), so the code is immutable: nobody — including me — can change what a
  * deployed session lock does.
  *
- * Usage: FUNDER_KEY=0x... npm run deploy:testnet
+ * Usage: FUNDER_KEY=0x... npm run deploy:testnet (or no FUNDER_KEY: the .env.smoke funder)
+ * (LOCK_BINARY=<path> deploys another build, e.g. target/deadline/...)
  */
 import { ccc } from "@ckb-ccc/core";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { smokeKeys } from "./testnet-lib.js";
 
-const BINARY = "contracts/session-lock/target/riscv64imac-unknown-none-elf/release/session-lock";
+const BINARY =
+  process.env.LOCK_BINARY ?? "contracts/session-lock/target/riscv64imac-unknown-none-elf/release/session-lock";
 const OUT = "deployment/testnet.json";
 
 async function main(): Promise<void> {
-  const key = process.env.FUNDER_KEY;
-  if (!key) throw new Error("set FUNDER_KEY to a testnet private key");
+  // FUNDER_KEY, else the smoke funder (.env.smoke, or SMOKE_KEY_FILE from a worktree).
+  const key = process.env.FUNDER_KEY ?? smokeKeys().funderKey;
   const binary = readFileSync(BINARY);
   const client = new ccc.ClientPublicTestnet();
   const signer = new ccc.SignerCkbPrivateKey(client, key);

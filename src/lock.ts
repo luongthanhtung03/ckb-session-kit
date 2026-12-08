@@ -50,10 +50,10 @@ export interface SessionLockDeployment {
  * deployment/testnet.json by a test.
  */
 export const TESTNET_DEPLOYMENT: SessionLockDeployment = {
-  codeHash: "0xab419466529ea479590d4be7b23580ce2ddc640ba902735c9ad9a22dc64c08ce",
+  codeHash: "0x900767d9985bf164ddf4c923fa5adcb34e410505595a6a851e76c05cde45652b",
   hashType: "data2",
   cellDep: {
-    outPoint: { txHash: "0xf3098bdb9a7bb1c500990be0f1159b7e66f507fef6b7a4f904046024284877f2", index: "0x0" },
+    outPoint: { txHash: "0x33675bdaab6590e3b6ca071c0bfc35e301850fbcfbc5792fbe74ce0859f35360", index: "0x0" },
     depType: "code",
   },
 };
@@ -61,10 +61,19 @@ export const TESTNET_DEPLOYMENT: SessionLockDeployment = {
 /**
  * Earlier testnet deployments, newest first. Their code is immutable, so sessions
  * opened under them keep their old rules; pass these to `recoverSessions` too so
- * those sessions can still be swept. 13 Oct 2026: before token sessions (errors
+ * those sessions can still be swept. 14 Oct 2026: before the deadline return
+ * path (88/120/136/168-byte args). 13 Oct 2026: before token sessions (errors
  * 19, 20) and untyped-only payments. 8 Oct 2026: before errors 16, 17 and 18.
  */
 export const TESTNET_LEGACY_DEPLOYMENTS: SessionLockDeployment[] = [
+  {
+    codeHash: "0xab419466529ea479590d4be7b23580ce2ddc640ba902735c9ad9a22dc64c08ce",
+    hashType: "data2",
+    cellDep: {
+      outPoint: { txHash: "0xf3098bdb9a7bb1c500990be0f1159b7e66f507fef6b7a4f904046024284877f2", index: "0x0" },
+      depType: "code",
+    },
+  },
   {
     codeHash: "0x1cb7724269e2e86359b5b47cad6b1860ccd6da254c25c651056c8431d11590cd",
     hashType: "data2",
@@ -90,9 +99,8 @@ export const TESTNET_LEGACY_DEPLOYMENTS: SessionLockDeployment[] = [
  * for a deployment whose code is one of these (`assertDeadlineCapable`).
  *
  * 0x9007…: contracts/session-lock at this release, built with rustc 1.99.0 on
- * x86_64-pc-windows-gnu (`--release --locked`), 9,448 bytes. NOT DEPLOYED on any
- * network yet (TODO: deploy with the maintainer's OK, then add its record as
- * `TESTNET_DEPLOYMENT` and move today's 0xab41… to `TESTNET_LEGACY_DEPLOYMENTS`).
+ * x86_64-pc-windows-gnu (`--release --locked`), 9,448 bytes. Deployed on testnet
+ * 8 Dec 2026 (tx 0x33675bda…5360) as `TESTNET_DEPLOYMENT`.
  * test/deadline-revoke.test.ts fails if the build of the current source is not
  * on this list.
  */

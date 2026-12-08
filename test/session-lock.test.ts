@@ -14,7 +14,7 @@ import { ccc } from "@ckb-ccc/core";
 import { DEFAULT_SCRIPT_ALWAYS_SUCCESS, Resource, Verifier } from "ckb-testtool";
 import { existsSync, readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
-import { DEPLOYED_BINARY, NEW_BINARY, REQUIRE } from "./fixtures/lock-binaries.js";
+import { PREVIOUS_BINARY, NEW_BINARY, REQUIRE } from "./fixtures/lock-binaries.js";
 
 /**
  * The whole suite runs once per variant (deadline revoke, docs/design/deadline-revoke.md):
@@ -40,7 +40,7 @@ const leHex = (v: bigint) => {
   return ccc.hexFrom(b).slice(2);
 };
 const VARIANTS: Variant[] = [
-  { name: "deployed binary", binary: DEPLOYED_BINARY },
+  { name: "deployed binary", binary: PREVIOUS_BINARY },
   { name: "new binary, legacy args", binary: NEW_BINARY },
   { name: "new binary, malformed deadline (zero)", binary: NEW_BINARY, deadline: leHex(0n) },
   { name: "new binary, malformed deadline (epoch)", binary: NEW_BINARY, deadline: leHex((1n << 61n) | 1000n) },
@@ -289,7 +289,7 @@ const KEY_CELL: Cell = { lock: "key", capacity: 61n * CKB };
 // a missing binary fails there instead of passing silently (one of the two suffices:
 // CI builds the current source, which is the new binary).
 it.runIf(REQUIRE)("a session-lock binary is present", () => {
-  expect(DEPLOYED_BINARY ?? NEW_BINARY).toBeDefined();
+  expect(PREVIOUS_BINARY ?? NEW_BINARY).toBeDefined();
 });
 
 for (const v of VARIANTS) {

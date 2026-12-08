@@ -15,13 +15,19 @@ import { filterCell } from "@ckb-ccc/core/advanced";
 import { Resource, Verifier } from "ckb-testtool";
 import { readFileSync } from "node:fs";
 import { deadlineWellFormed, REVOKE_FEE_CAP, TESTNET_DEPLOYMENT } from "../../src/lock.js";
-import { DEPLOYED_BINARY, NEW_BINARY, NEW_CODE, NEW_CODE_HASH, REQUIRE } from "../fixtures/lock-binaries.js";
+import { PREVIOUS_BINARY, NEW_BINARY, NEW_CODE, NEW_CODE_HASH, REQUIRE } from "../fixtures/lock-binaries.js";
 
-/** The deployed binary (test/fixtures/lock-binaries.ts finds it by data hash, wherever it was built to). */
-export const BINARY = DEPLOYED_BINARY ?? "contracts/session-lock/target/riscv64imac-unknown-none-elf/release/session-lock";
-export const skipLock = !DEPLOYED_BINARY && !REQUIRE;
-/** The build of the current source (deadline return path), if present. */
+/**
+ * The deployed binary: since 8 Dec 2026 `TESTNET_DEPLOYMENT` is the build of the
+ * current source (deadline return path). test/fixtures/lock-binaries.ts finds it
+ * by data hash, wherever it was built to.
+ */
+export const BINARY = NEW_BINARY ?? "contracts/session-lock/target/riscv64imac-unknown-none-elf/release/session-lock";
+export const skipLock = !NEW_BINARY && !REQUIRE;
+/** Same binary as `skipLock` since the 8 Dec deploy; kept for the deadline suites. */
 export const skipNewLock = !NEW_BINARY && !REQUIRE;
+/** The 2.6.0 binary (0xab41…, no return path), now a legacy deployment. */
+export const skipPreviousLock = !PREVIOUS_BINARY && !REQUIRE;
 export const CKB = 100_000_000n;
 export const U64_MAX = (1n << 64n) - 1n;
 export const U128_MAX = (1n << 128n) - 1n;
@@ -119,10 +125,10 @@ const rotl = (x: number, k: number) => ((x << k) | (x >>> (32 - k))) >>> 0;
 // Running the session lock in CKB-VM.
 
 type TtTransaction = Parameters<Resource["deployCell"]>[1];
-const LOCK_CODE = DEPLOYED_BINARY ? ccc.hexFrom(readFileSync(DEPLOYED_BINARY)) : "0x";
+const LOCK_CODE = NEW_CODE ?? "0x";
 export const LOCK_CODE_HASH = ccc.hashCkb(LOCK_CODE);
 export const DEPLOYMENT = TESTNET_DEPLOYMENT;
-if (DEPLOYED_BINARY && LOCK_CODE_HASH !== DEPLOYMENT.codeHash) {
+if (NEW_CODE && LOCK_CODE_HASH !== DEPLOYMENT.codeHash) {
   throw new Error("the built session lock is not the deployed one: run npm run check:lock-hash");
 }
 
@@ -133,7 +139,14 @@ export interface LockCode {
   /** Has the deadline return path (88/120/136/168-byte args, return mode). */
   deadline: boolean;
 }
-export const DEPLOYED_CODE: LockCode = { code: LOCK_CODE, codeHash: LOCK_CODE_HASH, deadline: false };
+export const DEPLOYED_CODE: LockCode = { code: LOCK_CODE, codeHash: LOCK_CODE_HASH, deadline: true };
+/** The 2.6.0 code (legacy since 8 Dec 2026), for runs that pin the old rules. */
+export const PREVIOUS_LOCK_CODE: LockCode | undefined = PREVIOUS_BINARY
+  ? (() => {
+      const code = ccc.hexFrom(readFileSync(PREVIOUS_BINARY));
+      return { code, codeHash: ccc.hashCkb(code), deadline: false };
+    })()
+  : undefined;
 export const NEW_LOCK_CODE: LockCode | undefined =
   NEW_CODE && NEW_CODE_HASH ? { code: NEW_CODE, codeHash: NEW_CODE_HASH, deadline: true } : undefined;
 const DEP_OUT_POINT = ccc.OutPoint.from(DEPLOYMENT.cellDep.outPoint);
