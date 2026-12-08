@@ -120,6 +120,16 @@ export function classifyRejection(text: string): Rejection {
   return "other";
 }
 
+/**
+ * The fees an RBF refusal names, from the node's text ("Tx's current fee is X,
+ * expect it to >= Y to replace old txs"): what the replacement paid and the
+ * least the node would take. Empty when the text does not say.
+ */
+export function rbfDemand(text: string): { current?: bigint; expected?: bigint } {
+  const m = /current fee is (\d+), expect it to >= (\d+)/.exec(text);
+  return m ? { current: BigInt(m[1]), expected: BigInt(m[2]) } : {};
+}
+
 // --- options ---------------------------------------------------------------
 
 /** An integer option from `--name=N` in argv, else the env variable, else `fallback`; within [min, max]. */

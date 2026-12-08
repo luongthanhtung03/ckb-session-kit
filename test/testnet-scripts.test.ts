@@ -22,6 +22,7 @@ import {
   msStats,
   poolLagOptions,
   poolLagResult,
+  rbfDemand,
   rpcUrl,
   SMOKE_KEY_FILE,
   smokeKeys,
@@ -103,6 +104,13 @@ describe("node rejections", () => {
     ["ErrorClientDuplicatedTransaction code -1107: PoolRejectedDuplicatedTransaction", "duplicated"],
     ["Error: fetch failed", "other"],
   ] as const)("%s → %s", (text, kind) => expect(classifyRejection(text)).toBe(kind));
+
+  it("reads the fees an RBF refusal names", () => {
+    expect(
+      rbfDemand("ErrorClientRBFRejected code -1111: PoolRejectedRBF: RBF rejected: Tx's current fee is 1000, expect it to >= 2500 to replace old txs"),
+    ).toEqual({ current: 1000n, expected: 2500n });
+    expect(rbfDemand("ErrorClientBase code -1111: something new")).toEqual({});
+  });
 });
 
 describe("analyseRound", () => {
@@ -266,6 +274,14 @@ describe("--dry-run", () => {
     const out = run("scripts/testnet-pool-lag.ts", "--url=https://example.invalid/", "--sends=4");
     expect(out).toMatch(/4 self-transfers per mode, modes fetch, pinned/);
     expect(out).toMatch(/cost: fees only \(8 transactions/);
+  });
+
+  it("smoke:deadline prints the plan, the cost and the deployment check, with no key and no network", () => {
+    const out = run("scripts/testnet-deadline.ts", "--minutes=7");
+    expect(out).toMatch(/dry run: nothing is sent, no key is read/);
+    expect(out).toMatch(/deadline D: 7 minutes after the start/);
+    expect(out).toMatch(/lent by the funder for the run: 939 CKB/);
+    expect(out).toMatch(/deployment: 0x[0-9a-f]{64} \(data\d?\), deadline return path: (yes|no)/);
   });
 
   it("a bad option is refused before anything else", () => {
