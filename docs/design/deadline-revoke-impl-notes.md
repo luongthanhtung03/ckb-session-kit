@@ -214,10 +214,10 @@ not compared with `expiresAt`), I4 (CI does not rebuild the binary it tests).
    `deployment/testnet.json`, and run the design's testnet checks (immature
    return refused, accepted once `median_time >= D`, return racing an owner
    close and a key spend with RBF, and the RBF increment measured).
-2. **CI on this branch.** The `lock-hash` job rebuilds the current source and
-   compares it with `deployment/testnet.json`. It will fail until the new
-   binary is deployed and recorded, or until the job builds the 2.6.0 source
-   for that check. The `session-lock` job builds the current source (the new
+2. **CI on this branch.** The `lock-hash` job (windows-latest, rustc 1.99.0
+   gnu) rebuilds the current source and compares it with
+   `deployment/testnet.json`, which records `0x9007…` since the 8 Dec deploy,
+   so it should pass now (not yet run in CI: the branch is not pushed). The `session-lock` job builds the current source (the new
    binary) to the standard path and runs only `test/session-lock.test.ts`: its
    new-binary variants run and the deployed-binary variant skips. The fuzz and
    deadline test files are not part of that job. With `REQUIRE_LOCK_TESTS` set

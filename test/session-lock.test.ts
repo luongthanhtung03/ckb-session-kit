@@ -40,7 +40,7 @@ const leHex = (v: bigint) => {
   return ccc.hexFrom(b).slice(2);
 };
 const VARIANTS: Variant[] = [
-  { name: "deployed binary", binary: PREVIOUS_BINARY },
+  { name: "2.6.0 binary (legacy since 8 Dec)", binary: PREVIOUS_BINARY },
   { name: "new binary, legacy args", binary: NEW_BINARY },
   { name: "new binary, malformed deadline (zero)", binary: NEW_BINARY, deadline: leHex(0n) },
   { name: "new binary, malformed deadline (epoch)", binary: NEW_BINARY, deadline: leHex((1n << 61n) | 1000n) },
