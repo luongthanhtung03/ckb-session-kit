@@ -82,6 +82,7 @@ import {
   rpcUrl,
   sleep,
   startLog,
+  smokeKeys,
   sweepAll,
 } from "./testnet-lib.js";
 
@@ -132,8 +133,8 @@ async function main(): Promise<void> {
     );
     process.exit(1);
   }
-  const key = process.env.FUNDER_KEY;
-  if (!key) throw new Error("set FUNDER_KEY to a testnet private key");
+  // FUNDER_KEY, else the smoke funder (.env.smoke, or SMOKE_KEY_FILE from a worktree).
+  const key = process.env.FUNDER_KEY ?? smokeKeys().funderKey;
 
   const logFile = startLog("smoke-deadline");
   const url = rpcUrl();
