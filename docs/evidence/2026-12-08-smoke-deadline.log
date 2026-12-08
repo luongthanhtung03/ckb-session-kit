@@ -1,0 +1,81 @@
+> smoke-deadline (2026-12-08T13:31:18.828Z)
+
+node https://testnet.ckb.dev/ (0.210.0 (2592ddf 2026-09-17)): min_fee_rate 1000, min_rbf_rate 1500, RBF on
+deployment 0x900767d9985bf164ddf4c923fa5adcb34e410505595a6a851e76c05cde45652b (data2), cell dep 0x33675bdaab6590e3b6ca071c0bfc35e301850fbcfbc5792fbe74ce0859f35360:0x0
+owner ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqf3zkscv3acyhndwm4h4pujvfk266l5kwqy0z494: 296321.96694339 CKB; the run lends 939 CKB
+log: docs/evidence/2026-12-08-smoke-deadline.log
+deadline D = 2026-12-08T13:41:26.000Z (1796737286 s), returns use fee rate 1000
+1. open session A: deadline D, budget 250 CKB, key cell 63 CKB, min_interval 24
+  open A: https://testnet.explorer.nervos.org/transaction/0xfadc5a1647fdd52404a2bcba0052aa1b759c2c9b590f481dfad376135c7e2956
+  session A: args 88 bytes, deadline since 0x400000006b180906
+2. a return before median_time >= D
+  ✓ revokeExpired: not yet (median time 2026-12-08T13:29:47.000Z), nothing sent
+  the same return built by hand (fee 262 shannons), sent anyway: 0x33090cd787690bcae515a536aef98c39a63e7b6461a82a4a6323e5652672b278
+  estimate_cycles (scripts only, no since check): 13598
+  node: R code -302: Client request error TransactionFailedToVerify: Verification failed Transaction(Immature(Inputs[0]): the transaction is immature because of the since requirement) data Verification(Error { kind: Transaction, inner: Immature(Inputs[0]): the transaction is immature because of the since requirement })
+  ✓ refused by the node as Immature
+   open sessions B and C with the same D, for step 4
+  open B: https://testnet.explorer.nervos.org/transaction/0x8fa3edce4395eded1235ae91f8f7e60662b6edc99281aad6bea1a8d70d71c9f4
+  session B: args 88 bytes, deadline since 0x400000006b180906
+  open C: https://testnet.explorer.nervos.org/transaction/0xce3ebdeb16c73e8ffb8f7a6247b520fee5c117d35b6392afbc9be0af8eb8dd51
+  session C: args 88 bytes, deadline since 0x400000006b180906
+3. wait until the chain's median time passes D, then revokeExpired on A
+  median time 2026-12-08T13:30:23.000Z, 663 s before D
+  median time 2026-12-08T13:31:09.000Z, 617 s before D
+  median time 2026-12-08T13:31:51.000Z, 575 s before D
+  median time 2026-12-08T13:33:43.000Z, 463 s before D
+  median time 2026-12-08T13:34:46.000Z, 400 s before D
+  median time 2026-12-08T13:36:07.000Z, 319 s before D
+  median time 2026-12-08T13:37:20.000Z, 246 s before D
+  median time 2026-12-08T13:38:50.000Z, 156 s before D
+  median time 2026-12-08T13:39:36.000Z, 110 s before D
+  median time 2026-12-08T13:39:58.000Z, 88 s before D
+  median time 2026-12-08T13:41:17.000Z, 9 s before D
+  median time 2026-12-08T13:41:55.000Z >= D at tip 23320206
+  same transaction as the one refused in step 2: yes
+  return A: https://testnet.explorer.nervos.org/transaction/0x33090cd787690bcae515a536aef98c39a63e7b6461a82a4a6323e5652672b278
+  ✓ 1 input(s) under A's lock with since = D; output 0 under the owner's lock: 249.99999738 CKB = 250 CKB - fee 262 shannons (cap 100000); cycles 13598
+  ✓ funds back at the owner's lock: 249.99999738 CKB
+4a. session B: the return and an owner close, sent at the same moment
+  return: 0x484c2467127374feebc5bd9fc94a12fcbaeb2dec52cdf891b2efe6f0016930d3
+  owner close: sweep 0xaae3348e4535ec16fbfa9232e8f42f90d5c49be76938d1671eb2baed0e197700, key 0x7e64e8d045af21adf2e6094e7c3e8ddbefc15cf384b520bf6a3714f402c8ae8b
+    sent 2026-12-08T13:44:49.557Z 0x484c2467127374feebc5bd9fc94a12fcbaeb2dec52cdf891b2efe6f0016930d3 accepted
+    sent 2026-12-08T13:44:49.806Z 0xaae3348e4535ec16fbfa9232e8f42f90d5c49be76938d1671eb2baed0e197700 accepted
+    sent 2026-12-08T13:44:50.316Z 0x7e64e8d045af21adf2e6094e7c3e8ddbefc15cf384b520bf6a3714f402c8ae8b accepted
+  4a return B: https://testnet.explorer.nervos.org/transaction/0x484c2467127374feebc5bd9fc94a12fcbaeb2dec52cdf891b2efe6f0016930d3
+  4a owner sweep B: https://testnet.explorer.nervos.org/transaction/0xaae3348e4535ec16fbfa9232e8f42f90d5c49be76938d1671eb2baed0e197700
+  4a key cell B back: https://testnet.explorer.nervos.org/transaction/0x7e64e8d045af21adf2e6094e7c3e8ddbefc15cf384b520bf6a3714f402c8ae8b
+  ✓ committed: the owner close (1 session cell(s)); the other did not commit
+4b. session C: the return pending, then a leaked key spends the same cell and replaces it by fee (RBF)
+  4b return C (pending): https://testnet.explorer.nervos.org/transaction/0x314f34b2c136e3674a9f9ddb7e3d5ffef825b8a66a10187550d41bed360b97c3
+  return C sent, fee 262 shannons
+  key spend at the same fee rate (fee 730 shannons, 730 bytes): refused: vn code -1111: Client request error PoolRejectedRBF: RBF rejected: Tx's current fee is 730, expect it to >= 1357 to replace old txs data RBFRejected("Tx's current fee is 730, expect it to >= 1357 to replace old txs")
+  the node demands a fee of at least 1357 shannons
+  key spend at 1356: refused: vn code -1111: Client request error PoolRejectedRBF: RBF rejected: Tx's current fee is 1356, expect it to >= 1357 to replace old txs data RBFRejected("Tx's current fee is 1356, expect it to >= 1357 to replace old txs")
+  key spend at 1357: accepted
+  4b key spend replacing the return: https://testnet.explorer.nervos.org/transaction/0x486daffb3bdf631f4c58590167df08a137c885aa39ec04f889b65a56f67b2402
+  RBF increment: the key paid 1357 shannons against the return's 262: +1095 (min_rbf_rate 1500 x 730 bytes / 1000 = 1095)
+  ✓ committed: the key's spend (the return was replaced)
+   the keeper runs again on the next tip: the change the key left goes back
+  4b keeper rebuild return C: https://testnet.explorer.nervos.org/transaction/0x025005c4c06f2685a7ad36d4a41d7cfdb0a9d7804f25ef2e057ef545f936ed07
+  ✓ 1 input(s) under C's lock with since = D; output 0 under the owner's lock: 149.99999738 CKB = 150 CKB - fee 262 shannons (cap 100000); cycles 13598
+cleanup: key cells back to the owner, the attacker key's cells too
+  close A: key cell back: https://testnet.explorer.nervos.org/transaction/0x831bf39c00e6fec07889ded25f9544e4465663470c444485933352b063c7a431
+  close C: key cell back: https://testnet.explorer.nervos.org/transaction/0x866918ac1f0e2bc0b4738bf01f5d9dd7478861b8f986cc6ba44cd619c5a40e9c
+  attacker key back to the owner: https://testnet.explorer.nervos.org/transaction/0x16102e7726bd912024d7cef10cb296a38b2f1ab4f530e350e6280698a671d940
+5. every transaction: status, cycles, explorer
+  refused before D (step 2): 0x33090cd787690bcae515a536aef98c39a63e7b6461a82a4a6323e5652672b278, estimate_cycles 13598, never on chain
+  open A                               committed cycles 1628758  https://testnet.explorer.nervos.org/transaction/0xfadc5a1647fdd52404a2bcba0052aa1b759c2c9b590f481dfad376135c7e2956
+  open B                               committed cycles 1646223  https://testnet.explorer.nervos.org/transaction/0x8fa3edce4395eded1235ae91f8f7e60662b6edc99281aad6bea1a8d70d71c9f4
+  open C                               committed cycles 1650942  https://testnet.explorer.nervos.org/transaction/0xce3ebdeb16c73e8ffb8f7a6247b520fee5c117d35b6392afbc9be0af8eb8dd51
+  return A                             committed cycles 13598    https://testnet.explorer.nervos.org/transaction/0x33090cd787690bcae515a536aef98c39a63e7b6461a82a4a6323e5652672b278
+  4a return B                          sent      cycles -        https://testnet.explorer.nervos.org/transaction/0x484c2467127374feebc5bd9fc94a12fcbaeb2dec52cdf891b2efe6f0016930d3
+  4a owner sweep B                     committed cycles 1659632  https://testnet.explorer.nervos.org/transaction/0xaae3348e4535ec16fbfa9232e8f42f90d5c49be76938d1671eb2baed0e197700
+  4a key cell B back                   committed cycles 1635115  https://testnet.explorer.nervos.org/transaction/0x7e64e8d045af21adf2e6094e7c3e8ddbefc15cf384b520bf6a3714f402c8ae8b
+  4b return C (pending)                sent      cycles -        https://testnet.explorer.nervos.org/transaction/0x314f34b2c136e3674a9f9ddb7e3d5ffef825b8a66a10187550d41bed360b97c3
+  4b key spend replacing the return    committed cycles 1646175  https://testnet.explorer.nervos.org/transaction/0x486daffb3bdf631f4c58590167df08a137c885aa39ec04f889b65a56f67b2402
+  4b keeper rebuild return C           committed cycles 13598    https://testnet.explorer.nervos.org/transaction/0x025005c4c06f2685a7ad36d4a41d7cfdb0a9d7804f25ef2e057ef545f936ed07
+  close A: key cell back               committed cycles 1609618  https://testnet.explorer.nervos.org/transaction/0x831bf39c00e6fec07889ded25f9544e4465663470c444485933352b063c7a431
+  close C: key cell back               committed cycles 1651630  https://testnet.explorer.nervos.org/transaction/0x866918ac1f0e2bc0b4738bf01f5d9dd7478861b8f986cc6ba44cd619c5a40e9c
+  attacker key back to the owner       committed cycles 1629618  https://testnet.explorer.nervos.org/transaction/0x16102e7726bd912024d7cef10cb296a38b2f1ab4f530e350e6280698a671d940
+done: D refused before the median passed it, accepted after; 4a won by the owner close; 4b won by the key (RBF).

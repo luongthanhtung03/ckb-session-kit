@@ -634,8 +634,10 @@ before a return lands. That left out four things.
 
 - **RBF by the key.** A pending return can be replaced by any transaction that
   spends one of its inputs and pays a bit more (the return's fee plus the
-  node's minimum RBF increment on the size, roughly 0.001 CKB by the
-  reviewer's estimate; to be measured on testnet). The key pays that out of
+  node's minimum RBF increment on the size; measured on testnet 8 Dec 2026:
+  `min_rbf_rate` 1500 × 730 bytes / 1000 = 1,095 shannons, so the key paid
+  1,357 against the return's 262, far below the reviewer's 0.001 CKB estimate;
+  docs/evidence/2026-12-08-smoke-deadline.log). The key pays that out of
   `max_per_tx`. The return's fee is capped, so the return can never outbid
   back. Once the return is proposed, honest pools refuse the conflict; that is
   pool policy, not consensus, so a key that reaches a miner directly can still
@@ -853,7 +855,7 @@ as a session spend's 15,651 cycles. Measure, do not guess:
 |---|---|---|---|
 | 1 | Deadline-length args under a binary without the return path freeze funds (error 10 before owner mode); the `deployment.ts` denylist misses mainnet self-deploys, unknown builds, `type` deployments and direct `sessionLockArgs` callers | high | resolved in design: "Deadline-capable binaries", T19 |
 | 2 | Library length gates skip the new lengths (`sweepable`, `verifySubscription`, `paymentOf`): no recovery button, merchants refuse valid payments | medium-high | resolved in design: "Shared args decoder" |
-| 3 | T6/A9 too optimistic: RBF by the key, per-input veto on batched returns, keeper latency, median lag | medium | resolved in design: "T6 in detail", floor raised to 24, exposure formula; testnet RBF measurement still to do |
+| 3 | T6/A9 too optimistic: RBF by the key, per-input veto on batched returns, keeper latency, median lag | medium | resolved in design: "T6 in detail", floor raised to 24, exposure formula; testnet RBF measured 8 Dec 2026 (+1,095 shannons on 730 bytes, smoke:deadline) |
 | 4 | Owner pays the full cap in practice, per return transaction; griefer can split | low | resolved in design: R5 text, T7; size-based bound left as open decision 1 |
 | 5 | A deadline the lock accepts can be unreachable (timestamp > `u64::MAX/1000`, ms values); zero `expiresAt` | low | resolved in design: lock refuses timestamp > 2^35, "return path disabled" status, `openSession` refuses missing/zero `expiresAt` |
 | 6 | Miner majority can delay timestamp deadlines | low | resolved in design: node facts, T18 |

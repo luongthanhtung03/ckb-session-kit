@@ -226,3 +226,27 @@ not compared with `expiresAt`), I4 (CI does not rebuild the binary it tests).
    Nothing here changes `.github/workflows`.
 3. **The open decisions above**, especially 5 (subscriptions) and 1 (fee cap form).
 4. **An adversarial review of this code** (design "Plan", step 4) before any deploy.
+
+## Testnet run (8 Dec 2026, `npm run smoke:deadline`)
+
+Log: [docs/evidence/2026-12-08-smoke-deadline.log](../evidence/2026-12-08-smoke-deadline.log).
+Node testnet.ckb.dev 0.210.0, min_fee_rate 1000, min_rbf_rate 1500.
+
+- Before `median_time >= D` the node refused the return as `Immature(Inputs[0])`;
+  the same transaction (0x33090cd7…b278) committed once the median passed D.
+  One output to the owner, fee 262 shannons (cap 100,000), 13,598 cycles.
+- Return racing an owner close, sent 0.25 s apart: the owner close committed,
+  the return did not. Either outcome sends the funds to the owner.
+- Return pending, then a key spend of the same cell: refused at the same fee
+  rate, refused at 1,356 shannons, accepted at 1,357 (the return paid 262; the
+  increment 1,095 = min_rbf_rate × 730 bytes / 1000). The key spend committed
+  (100 CKB = `max_per_tx` to another key), and the keeper's rebuild on the next
+  tip returned the change (150 CKB) to the owner. This is threat T6 behaving as
+  the design bounds it: one `max_per_tx` lost to a leaked key after D, the rest
+  returned.
+- Cycles: return 13,598; session opens 1.63–1.65 M (whole transaction,
+  mostly the funder's secp256k1).
+
+Item 1 under "Needs a human decision" is therefore done on testnet except the
+release; items 2 and 3 remain.
+
