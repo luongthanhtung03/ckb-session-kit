@@ -5,9 +5,11 @@ deployed on CKB **testnet only**; there is no mainnet deployment yet.
 
 ## Unreleased
 
-A deadline revoke path, built and tested, **not deployed**: it needs a new
-session-lock binary (new code hash), and nothing has been deployed. Sessions
-without a deadline, and every existing deployment, behave as before. Design:
+A deadline revoke path, built, reviewed and deployed on testnet (8 Dec 2026):
+a new session-lock binary (code hash 0x9007…, tx 0x33675bda…5360) is now
+`TESTNET_DEPLOYMENT`; the previous 0xab41… moved to `TESTNET_LEGACY_DEPLOYMENTS`
+and stays spendable. Sessions without a deadline behave as before. New:
+`npm run smoke:deadline`, `npm run smoke:keeper`. Design:
 docs/design/deadline-revoke.md; implementation notes:
 docs/design/deadline-revoke-impl-notes.md.
 

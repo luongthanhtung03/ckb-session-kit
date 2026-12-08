@@ -60,6 +60,7 @@
     "smoke:fund-pledge": "tsx scripts/testnet-fund-pledge.ts",
     "smoke:pool-lag": "tsx scripts/testnet-pool-lag.ts",
     "smoke:deadline": "tsx scripts/testnet-deadline.ts",
+    "smoke:keeper": "tsx --tsconfig examples/tsconfig.json scripts/testnet-keeper.ts",
     "matrix:wallets": "tsx scripts/wallet-matrix.ts",
     "prepack": "npm run build",
     "pack:check": "node scripts/pack-check.mjs"

@@ -7,10 +7,11 @@
  *
  *   DEPLOYMENT_CODE_HASH=0x… DEPLOYMENT_TX=0x… [OWNER_ADDRESS=ckt1…] \
  *     npx tsx --tsconfig examples/tsconfig.json examples/keeper.ts
+ *   (both DEPLOYMENT_* unset: TESTNET_DEPLOYMENT)
  *
- * It needs a deployment of a binary with the return path. None is deployed yet:
- * today's TESTNET_DEPLOYMENT has no return path, so the deployment comes from the
- * environment. With OWNER_ADDRESS, only that owner's sessions are returned.
+ * It needs a deployment of a binary with the return path: TESTNET_DEPLOYMENT
+ * since 8 Dec 2026, or DEPLOYMENT_CODE_HASH + DEPLOYMENT_TX for another one.
+ * With OWNER_ADDRESS, only that owner's sessions are returned.
  *
  * It follows the tip instead of acting on a timer: every block a return waits
  * counts against the key's rate limit (design, "T6 in detail"). Each block it
@@ -20,7 +21,7 @@
 import { ccc } from "@ckb-ccc/core";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { findExpiredSessions, revokeExpired, type SessionLockDeployment } from "ckb-session-kit";
+import { findExpiredSessions, revokeExpired, TESTNET_DEPLOYMENT, type SessionLockDeployment } from "ckb-session-kit";
 
 /** Yields each new tip block number, checking every `intervalMs` (a cheap call; the work runs once per block). */
 export async function* newTips(client: ccc.Client, { intervalMs = 2000, signal }: { intervalMs?: number; signal?: AbortSignal } = {}) {
@@ -69,12 +70,15 @@ export async function keepOnce(
 async function main() {
   const codeHash = process.env.DEPLOYMENT_CODE_HASH;
   const txHash = process.env.DEPLOYMENT_TX;
-  if (!codeHash || !txHash) throw new Error("set DEPLOYMENT_CODE_HASH and DEPLOYMENT_TX (a deployment of a deadline-capable binary)");
-  const deployment: SessionLockDeployment = {
-    codeHash,
-    hashType: "data2",
-    cellDep: { outPoint: { txHash, index: process.env.DEPLOYMENT_INDEX ?? "0x0" }, depType: "code" },
-  };
+  if (!codeHash !== !txHash) throw new Error("set both DEPLOYMENT_CODE_HASH and DEPLOYMENT_TX, or neither (TESTNET_DEPLOYMENT)");
+  const deployment: SessionLockDeployment =
+    codeHash && txHash
+      ? {
+          codeHash,
+          hashType: "data2",
+          cellDep: { outPoint: { txHash, index: process.env.DEPLOYMENT_INDEX ?? "0x0" }, depType: "code" },
+        }
+      : TESTNET_DEPLOYMENT;
   const client = new ccc.ClientPublicTestnet();
   const ownerLock = process.env.OWNER_ADDRESS ? (await ccc.Address.fromString(process.env.OWNER_ADDRESS, client)).script : undefined;
   for await (const tip of newTips(client)) {

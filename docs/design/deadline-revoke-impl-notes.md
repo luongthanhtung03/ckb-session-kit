@@ -250,3 +250,36 @@ Node testnet.ckb.dev 0.210.0, min_fee_rate 1000, min_rbf_rate 1500.
 Item 1 under "Needs a human decision" is therefore done on testnet except the
 release; items 2 and 3 remain.
 
+
+### Cycles on testnet, replayed with ckb-cycle-tools 1.7.1
+
+`ckb-cycles` replayed five of the run's transactions per script group; every
+total equals the node's.
+
+| transaction | lock mode | session lock | whole tx (= node) |
+|---|---|---:|---:|
+| return A 0x33090cd7… | return | 13,598 | 13,598 |
+| keeper rebuild C 0x025005c4… | return | 13,598 | 13,598 |
+| key spend (RBF) 0x486daffb… | session | 17,348 | 1,646,175 |
+| owner sweep B 0xaae3348e… | owner | 7,936 | 1,659,632 |
+| open A 0xfadc5a16… | (output only, does not run) | - | 1,628,758 |
+
+They agree with the CKB-VM figures above once the settings match: the key
+spend is 16,243 for 88-byte args with `min_interval` 0; these sessions use 24,
+and the rate-limit since loop costs 1,094 more. The return is 13,592 with a
+block deadline; a timestamp deadline adds 6. In return mode, `return_mode`
+itself is about 63% of the profiled cycles; in session mode reading lock
+hashes is the largest part (about 34%).
+
+### Keeper run on testnet (8 Dec 2026, `npm run smoke:keeper`)
+
+Log: [docs/evidence/2026-12-08-smoke-keeper.log](../evidence/2026-12-08-smoke-keeper.log).
+`examples/keeper.ts`'s `keepOnce`, with no owner filter (it pages the whole
+deployment), sent nothing before D and returned both test sessions on the
+first tip it checked after D (block 23,321,380, 135 s after D by the wall
+clock): 0x638008d5…e232 and 0xd4e03e79…5226, one owner output each,
+13,598 cycles. Fee 5,240 shannons per return: `revokeExpired` takes the node's
+`getFeeRate()` (about 20,000 shannons/KB on testnet that day) when no
+`feeRate` is given, against 262 at the minimum rate in smoke:deadline. Both are
+far under REVOKE_FEE_CAP (100,000). The keeper example now defaults to
+`TESTNET_DEPLOYMENT`.

@@ -1,0 +1,18 @@
+> smoke-keeper (2026-12-08T16:10:25.551Z)
+
+deployment 0x900767d9985bf164ddf4c923fa5adcb34e410505595a6a851e76c05cde45652b; owner ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqf3zkscv3acyhndwm4h4pujvfk266l5kwqy0z494: 296321.96615838 CKB
+log: docs/evidence/2026-12-08-smoke-keeper.log
+1. open 2 sessions, deadline D = 2026-12-08T16:16:28.000Z
+  open K1: https://testnet.explorer.nervos.org/transaction/0xdf102b4e78d9c5c17844f34d8da3952cd5c85021ac9b1a9c43bb5e1bc4dad6c6
+  open K2: https://testnet.explorer.nervos.org/transaction/0xd74fcb06eccc3b57b4b6e36976b87b01506e781301659c8ff9a01fa3f69fc64a
+2. keeper (no owner filter) on every new tip
+  [23321380] returned 199.9999476 CKB to the owner in 0xd4e03e7916b081abcec807ff434663737cc0c24394631339ad6f60705b685226
+  [23321380] returned 199.9999476 CKB to the owner in 0x638008d51d396196f2079af2e542c051a133698e47e3ec1ef8295f0ba890e232
+  block 23321380: both sessions returned, 135 s after D
+3. check each return on chain
+  ✓ K2: 199.9999476 CKB to the owner, fee 5240 shannons, cycles 13598 https://testnet.explorer.nervos.org/transaction/0xd4e03e7916b081abcec807ff434663737cc0c24394631339ad6f60705b685226
+  ✓ K1: 199.9999476 CKB to the owner, fee 5240 shannons, cycles 13598 https://testnet.explorer.nervos.org/transaction/0x638008d51d396196f2079af2e542c051a133698e47e3ec1ef8295f0ba890e232
+4. key cells back to the owner
+  close K1: https://testnet.explorer.nervos.org/transaction/0x3d948da145838affaaf5f385fd14280677adfa12ef3bf5e3727ba91296ac8039
+  close K2: https://testnet.explorer.nervos.org/transaction/0xe067dc974d22546023edcc75e3304ad5d3f6b3ecfbc46dada8fb1d4e6927b86f
+done: the keeper returned 2 sessions it found on its own; 2 return(s) sent

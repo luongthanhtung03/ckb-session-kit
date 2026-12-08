@@ -593,7 +593,8 @@ input's lock.
 ### `DEADLINE_CAPABLE_BINARIES`
 Data hashes of the session-lock binaries that have the deadline return path.
 The library writes deadline-length args only under one of them. It lists the
-build of the current source, which is **not deployed on any network yet**.
+build of the current source, deployed on testnet on 8 Dec 2026 as
+`TESTNET_DEPLOYMENT` (not on mainnet).
 
 ### `assertDeadlineCapable(client, deployment) → DeadlineCapable`
 Throws `SessionPolicyError` (reason `"deadline-unsupported"`) unless

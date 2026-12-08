@@ -689,7 +689,7 @@ is confirmed.
 | recipient | yes | yes, if `scope.recipients` has one entry (`openSession` reads it from the scope) |
 | rate limit | — | yes, per cell (`min_interval` blocks) |
 | revocation | — | only by an owner transaction (`closeSession` / `recoverSessions`) |
-| deadline (not deployed yet) | — | anyone may return the funds to the owner after it, if someone does; the key keeps working until then (see below) |
+| deadline (testnet since 8 Dec 2026, unreleased) | — | anyone may return the funds to the owner after it, if someone does; the key keeps working until then (see below) |
 
 ### If a session key leaks
 
@@ -724,7 +724,7 @@ session](#which-wallets-can-own-a-session).
 A session-lock cell occupies 121 CKB (153 CKB with a recipient), so its balance
 and its change must stay above that.
 
-### Deadline revoke (built, not deployed)
+### Deadline revoke (on testnet, unreleased)
 
 `expiresAt` revokes nothing on chain, and only the owner's transaction does. A
 session opened with a deadline adds a second way: once the deadline has passed,
@@ -777,13 +777,16 @@ What it does not do:
   block deadline. Without a rate limit the key wins every race.
 - **The owner pays the fee.** Whoever builds a return picks its fee, so plan on
   the full 0.001 CKB per return.
-- **Not deployed.** The binary with the return path has a new code hash
-  (`DEADLINE_CAPABLE_BINARIES`) and is not on testnet or mainnet yet. Every
-  binary without it, today's testnet deployment included, refuses 88/120/136/168-byte
-  args even in owner mode, so the library writes a deadline only for a deployment
-  `assertDeadlineCapable` passes, and `openSession({ deadline })` under
-  `TESTNET_DEPLOYMENT` is refused before anything is signed. Sessions without a
-  deadline work as before under every deployment.
+- **Testnet only.** The binary with the return path has a new code hash
+  (`DEADLINE_CAPABLE_BINARIES`, 0x9007…). It was deployed on testnet on 8 Dec 2026
+  (tx 0x33675bda…5360) and is `TESTNET_DEPLOYMENT`; the previous 0xab41… is the
+  newest of `TESTNET_LEGACY_DEPLOYMENTS`, so its sessions can still be spent,
+  closed and recovered. Not on mainnet. Every binary without the return path
+  refuses 88/120/136/168-byte args even in owner mode, so the library writes a
+  deadline only for a deployment `assertDeadlineCapable` passes. Sessions
+  without a deadline work as before under every deployment. Proven on testnet
+  by `npm run smoke:deadline` (docs/evidence/2026-12-08-smoke-deadline.log):
+  a return before the deadline is refused as immature and accepted after it.
 
 A deadline session cell occupies 8 CKB more: 129 CKB (161 with a recipient; a
 token session 258, 290).
