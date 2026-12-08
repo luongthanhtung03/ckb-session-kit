@@ -30,7 +30,7 @@ docs/design/deadline-revoke-impl-notes.md.
   with `SessionPolicyError` reasons `"deadline-terms"` (past, out of range,
   before `expiresAt`, `minInterval` under `DEADLINE_MIN_INTERVAL` = 24) and
   `"deadline-unsupported"` (a deployment `assertDeadlineCapable` does not pass,
-  which today includes `TESTNET_DEPLOYMENT`).
+  such as every legacy testnet deployment).
 - `revokeExpired`, `findExpiredSessions`, `findExpiredSessionsPage` (one
   indexer page and a cursor), `planReturns`, `deadlineState`,
   `MAX_RETURN_INPUTS`, `EXPIRED_PAGE_DEFAULT` / `EXPIRED_PAGE_MAX`: keeper
