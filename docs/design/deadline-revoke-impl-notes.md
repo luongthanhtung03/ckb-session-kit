@@ -132,7 +132,13 @@ As designed, with these points:
 ## Open decisions: what the code does for now
 
 Each is the design's proposal, or the smallest choice that keeps the decision
-open. None is final until the maintainer settles it.
+open. **Settled 9 Dec 2026 for 2.7.0: all eight stay as in the code.** In
+particular 1 stays a constant (it is compiled into the deployed 0x9007 binary;
+a per-session field would need a new binary and a redeploy, for a cap that is
+already 20 times the fee a return paid at the node's suggested rate), and 5
+stays "not offered" (subscriptions already end by cancellation or by running
+out of charges; a deadline can be added later without a new binary, since the
+120/168-byte lengths already parse).
 
 | # | Decision | In the code |
 |---|---|---|
@@ -267,7 +273,7 @@ hash, and `0x9007…` is deployed. For the next contract change.
    so it should pass now (not yet run in CI: the branch is not pushed). The
    `session-lock` job now runs the deadline, fuzz and property files too, on a
    fresh Linux build (I4 above). Both need a first run in GitHub Actions.
-3. **The open decisions above**, especially 5 (subscriptions) and 1 (fee cap form).
+3. ~~The open decisions above~~: settled 9 Dec, as in the code.
 4. **An adversarial review of this code** (design "Plan", step 4) before any deploy.
 
 ## Testnet run (8 Dec 2026, `npm run smoke:deadline`)
