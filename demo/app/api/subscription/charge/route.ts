@@ -4,9 +4,8 @@ import {
   SessionBalanceError,
   SessionPolicyError,
   type SessionBalanceReason,
-  type SessionLockDeployment,
 } from "ckb-session-kit";
-import deploymentJson from "../../../../../deployment/testnet.json";
+import { subscriptionCells } from "../../../deployments";
 import { CHARGER, PAY_TO } from "../../../subscribe/config";
 import { isAsset, isHash, termsFor } from "../../../subscribe/terms";
 
@@ -20,7 +19,6 @@ const CREATOR_FAULTS: readonly SessionBalanceReason[] = ["no-fee-cell", "no-payo
  * transactions in the node's pool: nothing was sent, a retry may pass.
  */
 const BUSY: readonly SessionBalanceReason[] = ["payout-busy", "fee-busy"];
-const deployment = deploymentJson as SessionLockDeployment;
 
 /**
  * The creator's side: charges one price from a subscription once its period is
@@ -49,7 +47,11 @@ export async function POST(request: Request) {
     if ((await charger.getRecommendedAddress()) !== CHARGER) {
       return Response.json({ error: "CHARGER_KEY is not the key of the charger address" }, { status: 503 });
     }
-    const txHash = await chargeSubscription(charger, deployment, await termsFor(client, subscriberLockHash, asset), {
+    const terms = await termsFor(client, subscriberLockHash, asset);
+    // Under whichever deployment holds the subscription's cells: one opened
+    // before the 8 Dec redeploy is still charged under the legacy lock.
+    const { deployment } = await subscriptionCells(client, terms);
+    const txHash = await chargeSubscription(charger, deployment, terms, {
       payTo: PAY_TO,
       topUp: true,
     });

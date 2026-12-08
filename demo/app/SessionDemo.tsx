@@ -11,13 +11,11 @@ import {
   openSession,
   recoverSessions,
   spendInSession,
-  TESTNET_LEGACY_DEPLOYMENTS,
   type Session,
   type SessionCells,
-  type SessionLockDeployment,
 } from "ckb-session-kit";
 import { useCallback, useEffect, useRef, useState } from "react";
-import deploymentJson from "../../deployment/testnet.json";
+import { deployment, everyDeployment, sessionDeployment } from "./deployments";
 import {
   ckb,
   describeClose,
@@ -36,9 +34,6 @@ import {
 } from "./shared";
 import { Prompt, Terminal } from "./Terminal";
 
-const deployment = deploymentJson as SessionLockDeployment;
-/** Recovery also sweeps sessions opened under earlier versions of the lock. */
-const everyDeployment = [deployment, ...TESTNET_LEGACY_DEPLOYMENTS];
 const store = indexedDbStore();
 
 export default function SessionDemo() {
@@ -99,7 +94,7 @@ export default function SessionDemo() {
 
   const refresh = useCallback(async () => {
     if (!session?.onchain) return setCells(undefined);
-    setCells(await findSessionCells(session, client, deployment, session.onchain));
+    setCells(await findSessionCells(session, client, await sessionDeployment(session, client), session.onchain));
   }, [client, session]);
 
   // Poll: balances change as transactions confirm.
@@ -296,7 +291,7 @@ export default function SessionDemo() {
               onSend={async (to, amount) => {
                 let sent = undefined as string | undefined; // set in a callback: not narrowed
                 try {
-                  const hash = await spendInSession(session, client, deployment, session.onchain!, {
+                  const hash = await spendInSession(session, client, await sessionDeployment(session, client), session.onchain!, {
                     to,
                     amount,
                     // Pending before it is sent, so close waits for it.
@@ -333,7 +328,7 @@ export default function SessionDemo() {
                   try {
                     push({ level: "info", text: "waiting for your wallet to sweep the session, then returning the key cell…" });
                     const { forget, lines } = describeClose(
-                      await closeSession(signer, session, deployment, session.onchain!),
+                      await closeSession(signer, session, await sessionDeployment(session, signer.client), session.onchain!),
                       "session swept back to the owner",
                     );
                     lines.forEach(push);

@@ -1,22 +1,14 @@
 "use client";
 
 import { ccc, useCcc, useSigner } from "@ckb-ccc/connector-react";
-import {
-  cancelSubscription,
-  findSubscriptionCells,
-  openSubscription,
-  type SessionLockDeployment,
-  type Subscription,
-} from "ckb-session-kit";
+import { cancelSubscription, openSubscription, type SessionLockDeployment, type Subscription } from "ckb-session-kit";
 import { useCallback, useEffect, useRef, useState } from "react";
-import deploymentJson from "../../../deployment/testnet.json";
+import { deployment, subscriptionCells } from "../deployments";
 import { ckb, describeFailure, explorerAddr, explorerTx, Footer, Log, Nav, short, type LogEntry } from "../shared";
 import { Prompt, Terminal } from "../Terminal";
 import { demoToken, mintDemoToken } from "../tokens/token";
 import { BUDGET, CHARGER, PAY_TO, PERIOD_BLOCKS, PRICE, TOKEN_PRICE, TOKEN_UNITS } from "./config";
 import { termsFor, type Asset } from "./terms";
-
-const deployment = deploymentJson as SessionLockDeployment;
 
 /**
  * What this browser keeps per wallet: the opening's hash and the account id it
@@ -68,6 +60,12 @@ export default function Subscribe() {
   const [onchain, setOnchain] = useState<bigint>();
   /** Whether any cell is left under the lock: a token subscription that ran dry still holds its CKB. */
   const [hasCells, setHasCells] = useState(false);
+  /**
+   * The deployment the last refresh found this subscription's cells under: the
+   * current one, or a legacy one for a subscription opened before the 8 Dec
+   * redeploy. A cancel sweeps under it.
+   */
+  const [cellsUnder, setCellsUnder] = useState<SessionLockDeployment>();
   const [status, setStatus] = useState<Status>();
   const [notes, setNotes] = useState<Note[]>();
   const [refused, setRefused] = useState<string>();
@@ -94,6 +92,7 @@ export default function Subscribe() {
     setRefused(undefined);
     setOnchain(undefined);
     setHasCells(false);
+    setCellsUnder(undefined);
     if (!signer) {
       setAddress(undefined);
       setLockHash(undefined);
@@ -126,11 +125,14 @@ export default function Subscribe() {
     if (!sub) return;
     const at = view.current;
     const stale = () => at !== view.current;
-    const cells = await findSubscriptionCells(client, deployment, sub).catch(() => undefined);
+    // Under every deployment, current first: one opened before a redeploy stays under the old lock.
+    const found = await subscriptionCells(client, sub).catch(() => undefined);
     if (stale()) return;
-    if (cells) {
+    if (found) {
+      const cells = found.found;
       setOnchain(asset === "token" ? cells.tokenBalance : cells.balance);
       setHasCells(cells.cells.length > 0);
+      setCellsUnder(found.deployment);
     }
     if (!kept) {
       setStatus(undefined);
@@ -225,6 +227,7 @@ export default function Subscribe() {
     setRefused(undefined);
     setOnchain(undefined);
     setHasCells(false);
+    setCellsUnder(undefined);
     disconnect();
   }
 
@@ -242,7 +245,9 @@ export default function Subscribe() {
     setBusy(true);
     try {
       push({ level: "info", text: "waiting for your wallet to sweep the subscription back…" });
-      const r = await cancelSubscription(signer, deployment, sub);
+      // Under the deployment holding the cells (looked up now if no refresh has answered yet).
+      const under = cellsUnder ?? (await subscriptionCells(client, sub)).deployment;
+      const r = await cancelSubscription(signer, under, sub);
       if (r.nothingFound) push({ level: "info", text: "nothing left under the subscription" });
       else {
         const back = asset === "token" ? `${amt(r.refundedTokens ?? 0n)} and ${ckb(r.refunded)}` : ckb(r.refunded);
@@ -254,6 +259,7 @@ export default function Subscribe() {
       setNotes(undefined);
       setOnchain(undefined);
       setHasCells(false);
+      setCellsUnder(undefined);
     } catch (e) {
       push(describeFailure(e));
     } finally {

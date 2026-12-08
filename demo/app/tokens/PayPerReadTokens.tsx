@@ -14,10 +14,9 @@ import {
   tokenAmount,
   type Session,
   type SessionCells,
-  type SessionLockDeployment,
 } from "ckb-session-kit";
 import { useCallback, useEffect, useRef, useState } from "react";
-import deploymentJson from "../../../deployment/testnet.json";
+import { deployment, sessionDeployment } from "../deployments";
 import { ARTICLES } from "../read/articles";
 import {
   ckb,
@@ -40,7 +39,6 @@ import { Prompt, Terminal } from "../Terminal";
 import { CREATOR, memoLabel, PRICE_UNITS } from "./config";
 import { demoToken, issuerLock, mintDemoToken } from "./token";
 
-const deployment = deploymentJson as SessionLockDeployment;
 // Its own slot, so it never touches the sessions on the other pages.
 const store = indexedDbStore(undefined, "pay-per-read-tokens");
 
@@ -205,7 +203,7 @@ export default function PayPerReadTokens() {
     const { script } = await ccc.Address.fromString(CREATOR, client);
     setCreatorUnits(await unitsHeld(client, script, token));
     if (ownerLock) setOwnerUnits(await unitsHeld(client, ownerLock, token));
-    setCells(session?.onchain ? await findSessionCells(session, client, deployment, session.onchain) : undefined);
+    setCells(session?.onchain ? await findSessionCells(session, client, await sessionDeployment(session, client), session.onchain) : undefined);
   }, [client, session, token, ownerLock]);
 
   useEffect(() => {
@@ -361,7 +359,7 @@ export default function PayPerReadTokens() {
     setBusy(true);
     let sent = undefined as string | undefined; // set in a callback: not narrowed
     try {
-      const hash = await spendInSession(session, client, deployment, session.onchain, {
+      const hash = await spendInSession(session, client, await sessionDeployment(session, client), session.onchain, {
         to: CREATOR,
         token: PRICE_UNITS,
         topUp: true,
@@ -400,7 +398,7 @@ export default function PayPerReadTokens() {
       }
       push({ level: "info", text: "waiting for your wallet to sweep the tokens and CKB, then returning the key cell…" });
       const { forget, lines } = describeClose(
-        await closeSession(signer, session, deployment, session.onchain),
+        await closeSession(signer, session, await sessionDeployment(session, signer.client), session.onchain),
         "unspent tokens and CKB swept back to you",
       );
       lines.forEach(push);

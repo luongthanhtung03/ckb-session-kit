@@ -1,5 +1,5 @@
 import { ccc } from "@ckb-ccc/core";
-import { subscriptionLock, subscriptionMemo, type SessionLockDeployment } from "ckb-session-kit";
+import { subscriptionLock, subscriptionMemo, TESTNET_LEGACY_DEPLOYMENTS, type SessionLockDeployment } from "ckb-session-kit";
 import { describe, expect, it, vi } from "vitest";
 import deploymentJson from "../../../../deployment/testnet.json";
 import { PAY_TO } from "../../subscribe/config";
@@ -32,13 +32,13 @@ const hash = (b: string) => ("0x" + b.repeat(32)) as ccc.Hex;
  * 32 inputs again, with no cap and no de-duplication: about 33 RPC calls per
  * planted cell, per request, from an unauthenticated endpoint. The client is mocked.
  */
-async function setup(planted: number) {
+async function setup(planted: number, under: SessionLockDeployment = deployment) {
   const client = new ccc.ClientPublicTestnet();
   const subscriberLock = ccc.Script.from({ codeHash: hash("11"), hashType: "type", args: "0x" + "22".repeat(20) });
   const subscriber = subscriberLock.hash();
   const account = hash("33");
   const terms = await termsFor(client, subscriber, "ckb");
-  const lock = subscriptionLock(deployment, terms);
+  const lock = subscriptionLock(under, terms);
   const payTo = (await ccc.Address.fromString(PAY_TO, client)).script;
   const attacker = ccc.Script.from({ codeHash: hash("44"), hashType: "type", args: "0x" + "55".repeat(20) });
 
@@ -92,7 +92,7 @@ async function setup(planted: number) {
       body: JSON.stringify({ subscriber, openTx: openTx.hash(), account, asset: "ckb" }),
     }),
   );
-  return { status: res.status, calls };
+  return { status: res.status, calls, body: await res.json() };
 }
 
 describe("POST /api/subscription: RPC cost an outsider can trigger", () => {
@@ -111,5 +111,12 @@ describe("POST /api/subscription: RPC cost an outsider can trigger", () => {
   it("answers 409, not 402 or 200, once the lock holds more cells than the library reads", async () => {
     const { status } = await setup(100);
     expect(status).toBe(409);
+  });
+
+  // 8 Dec redeploy: an opening under the previous lock still proves the subscription.
+  it("serves a subscription opened under a legacy deployment", async () => {
+    const { status, body } = await setup(0, TESTNET_LEGACY_DEPLOYMENTS[0]);
+    expect(body.error).toBeUndefined();
+    expect(status).toBe(200);
   });
 });

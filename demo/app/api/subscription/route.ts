@@ -1,11 +1,10 @@
 import { ccc } from "@ckb-ccc/core";
-import { SessionPolicyError, subscriptionStatus, type SessionLockDeployment } from "ckb-session-kit";
-import deploymentJson from "../../../../deployment/testnet.json";
+import { SessionPolicyError, subscriptionStatus } from "ckb-session-kit";
+import { subscriptionOpenedUnder } from "../../deployments";
 import { NOTES } from "../../subscribe/notes";
 import { isAccount, isAsset, isHash, termsFor } from "../../subscribe/terms";
 
 const client = new ccc.ClientPublicTestnet();
-const deployment = deploymentJson as SessionLockDeployment;
 
 /**
  * Where a subscriber's subscription stands, and the members' notes while it is
@@ -36,6 +35,9 @@ export async function POST(request: Request) {
   let r: Awaited<ReturnType<typeof subscriptionStatus>>;
   try {
     const terms = await termsFor(client, subscriber.toLowerCase() as ccc.Hex, asset);
+    // Under the lock the opening paid into: a subscription opened before the
+    // 8 Dec redeploy stays under the legacy lock.
+    const deployment = await subscriptionOpenedUnder(client, terms, openTx);
     r = await subscriptionStatus(client, deployment, terms, { openTx, account });
   } catch (e) {
     // Not a verdict on the subscription, and a retry cannot clear it.

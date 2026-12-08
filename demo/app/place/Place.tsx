@@ -18,10 +18,9 @@ import {
   type Pixel,
   type Session,
   type SessionCells,
-  type SessionLockDeployment,
 } from "ckb-session-kit";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import deploymentJson from "../../../deployment/testnet.json";
+import { deployment, sessionDeployment } from "../deployments";
 import {
   ckb,
   describeClose,
@@ -42,7 +41,6 @@ import { Prompt, Terminal } from "../Terminal";
 import { emptyScan, scanBoard, type BoardScan } from "./chain";
 import { BOARD, BOARD_READY, PALETTE, PLACE } from "./config";
 
-const deployment = deploymentJson as SessionLockDeployment;
 // Its own slot, so it never touches the sessions of the other pages.
 const store = indexedDbStore(undefined, "place");
 
@@ -148,7 +146,7 @@ export default function Place() {
   }, [sync]);
 
   const refreshCells = useCallback(async () => {
-    setCells(session?.onchain ? await findSessionCells(session, client, deployment, session.onchain) : undefined);
+    setCells(session?.onchain ? await findSessionCells(session, client, await sessionDeployment(session, client), session.onchain) : undefined);
   }, [client, session]);
 
   useEffect(() => {
@@ -266,7 +264,7 @@ export default function Place() {
     const pixels = drafts;
     let sentHash = undefined as string | undefined; // set in a callback: not narrowed
     try {
-      const hash = await spendInSession(session, client, deployment, session.onchain, {
+      const hash = await spendInSession(session, client, await sessionDeployment(session, client), session.onchain, {
         to: BOARD,
         amount: placementPrice(pixels.length, PLACE),
         topUp: true,
@@ -308,7 +306,7 @@ export default function Place() {
     try {
       push({ level: "info", text: "waiting for your wallet to sweep the balance, then returning the key cell…" });
       const { forget, lines } = describeClose(
-        await closeSession(signer, session, deployment, session.onchain),
+        await closeSession(signer, session, await sessionDeployment(session, signer.client), session.onchain),
         "unspent balance swept back to you",
       );
       lines.forEach(push);

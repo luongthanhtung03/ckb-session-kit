@@ -13,10 +13,9 @@ import {
   spendInSession,
   type Session,
   type SessionCells,
-  type SessionLockDeployment,
 } from "ckb-session-kit";
 import { useCallback, useEffect, useRef, useState } from "react";
-import deploymentJson from "../../../deployment/testnet.json";
+import { deployment, sessionDeployment } from "../deployments";
 import {
   ckb,
   claimWithRetry,
@@ -39,7 +38,6 @@ import { CREATOR, memoLabel, PAY_AHEAD, PRICE_PER_MINUTE, TRACK_MINUTES } from "
 import { Player, type PlayerStatus } from "./synth";
 import { TRACKS, type Segment } from "./tracks";
 
-const deployment = deploymentJson as SessionLockDeployment;
 // Its own slot, so it never touches the wallet page's or the reading page's session.
 const store = indexedDbStore(undefined, "listen");
 
@@ -204,7 +202,7 @@ export default function PayPerMinute() {
     let total = 0n;
     for await (const cell of client.findCellsByLock(script, null, true)) total += cell.cellOutput.capacity;
     setCreatorBalance(total);
-    setCells(session?.onchain ? await findSessionCells(session, client, deployment, session.onchain) : undefined);
+    setCells(session?.onchain ? await findSessionCells(session, client, await sessionDeployment(session, client), session.onchain) : undefined);
   }, [client, session]);
 
   useEffect(() => {
@@ -326,7 +324,7 @@ export default function PayPerMinute() {
     (async () => {
       let sent = undefined as string | undefined; // set in a callback: not narrowed
       try {
-        const hash = await spendInSession(session, client, deployment, binding, {
+        const hash = await spendInSession(session, client, await sessionDeployment(session, client), binding, {
           to: CREATOR,
           amount: PRICE_PER_MINUTE,
           topUp: true,
@@ -431,7 +429,7 @@ export default function PayPerMinute() {
       }
       push({ level: "info", text: "waiting for your wallet to sweep the balance, then returning the key cell…" });
       const { forget, lines } = describeClose(
-        await closeSession(signer, session, deployment, session.onchain),
+        await closeSession(signer, session, await sessionDeployment(session, signer.client), session.onchain),
         "unspent balance swept back to you",
       );
       lines.forEach(push);
