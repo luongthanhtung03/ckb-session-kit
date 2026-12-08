@@ -41,6 +41,7 @@ export {
   closeSession,
   createPayoutCells,
   DEFAULT_FUND_FEE_RATE,
+  DEADLINE_FASTEST_BLOCK_SECONDS,
   DEADLINE_MIN_INTERVAL,
   DEFAULT_RETRY,
   deadInputs,

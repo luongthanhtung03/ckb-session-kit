@@ -22,26 +22,23 @@
  * the standard path instead; it is then found there as `NEW_BINARY` and the
  * previous one is absent (its tests skip, or fail with REQUIRE_LOCK_TESTS).
  * `DEADLINE_LOCK_BINARY=<path>` names another file to consider.
+ *
+ * `HOST_LOCK_BUILD=1` (CI's Linux `session-lock` job, review I4): the new binary
+ * is a fresh build of the current source on a host whose bytes differ from the
+ * deployed Windows build (rust-toolchain.toml). Its behaviour is tested, but its
+ * hash is not claimed: the "on DEADLINE_CAPABLE_BINARIES" and "is the deployed
+ * code" checks are left to the `lock-hash` job, which rebuilds on the deployed
+ * host and compares with deployment/testnet.json, and the CKB-VM cases run the
+ * build under a stand-in deployment with its own hash (`newBinaryDeployment`).
+ * Without it, the build must be the deployed one, as on the maintainer's machine.
  */
 import { ccc } from "@ckb-ccc/core";
-import { existsSync, readFileSync } from "node:fs";
-import { TESTNET_LEGACY_DEPLOYMENTS } from "../../src/lock.js";
+import { TESTNET_DEPLOYMENT, TESTNET_LEGACY_DEPLOYMENTS, type SessionLockDeployment } from "../../src/lock.js";
+import { findLockBinaries } from "./lock-binary-files.js";
 
-export const STANDARD_BINARY = "contracts/session-lock/target/riscv64imac-unknown-none-elf/release/session-lock";
-export const DEADLINE_BUILD = "contracts/session-lock/target/deadline/riscv64imac-unknown-none-elf/release/session-lock";
+export { DEADLINE_BUILD, STANDARD_BINARY } from "./lock-binary-files.js";
 
-interface Found {
-  path: string;
-  code: ccc.Hex;
-  hash: ccc.Hex;
-}
-
-const found: Found[] = [];
-for (const path of [process.env.DEADLINE_LOCK_BINARY, process.env.PREVIOUS_LOCK_BINARY, STANDARD_BINARY, DEADLINE_BUILD]) {
-  if (!path || !existsSync(path) || found.some((f) => f.path === path)) continue;
-  const code = ccc.hexFrom(readFileSync(path));
-  found.push({ path, code, hash: ccc.hashCkb(code) });
-}
+const found = findLockBinaries();
 
 /** Data hash of the 2.6.0 build (no return path), testnet's deployment until 8 Dec 2026. */
 export const PREVIOUS_CODE_HASH: ccc.Hex = "0xab419466529ea479590d4be7b23580ce2ddc640ba902735c9ad9a22dc64c08ce";
@@ -60,3 +57,26 @@ export const NEW_CODE_HASH: ccc.Hex | undefined = fresh?.hash;
 
 /** CI sets REQUIRE_LOCK_TESTS so a missing binary fails instead of skipping. */
 export const REQUIRE = !!process.env.REQUIRE_LOCK_TESTS;
+
+/** The new binary is a host-specific build whose hash need not be deployed (CI on Linux; see above). */
+export const HOST_BUILD = !!process.env.HOST_LOCK_BUILD;
+/** The build of the current source is byte-identical to `TESTNET_DEPLOYMENT`. */
+export const NEW_IS_DEPLOYED = NEW_CODE_HASH === ccc.hexFrom(TESTNET_DEPLOYMENT.codeHash);
+
+/**
+ * The deployment the CKB-VM cases run the new binary as: `TESTNET_DEPLOYMENT`,
+ * or, for a host build that is not the deployed code, `TESTNET_DEPLOYMENT` with
+ * the build's own code hash (a stand-in, never written into src). Without
+ * `HOST_LOCK_BUILD`, a build that is not the deployed one throws here, as a
+ * stale or changed build must not pass for the deployed lock.
+ */
+export function newBinaryDeployment(): SessionLockDeployment {
+  if (!NEW_CODE_HASH || NEW_IS_DEPLOYED) return TESTNET_DEPLOYMENT;
+  if (!HOST_BUILD) {
+    throw new Error(
+      `the built session lock (${NEW_BINARY}, ${NEW_CODE_HASH}) is not the deployed one: run npm run check:lock-hash, ` +
+        "or set HOST_LOCK_BUILD=1 to test a host-specific build of the current source without claiming its hash",
+    );
+  }
+  return { ...TESTNET_DEPLOYMENT, codeHash: NEW_CODE_HASH };
+}

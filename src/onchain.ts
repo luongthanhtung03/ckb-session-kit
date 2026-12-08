@@ -1058,14 +1058,16 @@ export async function warnOwnerLockBuild(
  * back to the owner (`revokeExpired`), so a forgotten session does not stay
  * spendable by its key. `"expiresAt"` writes `session.policy.expiresAt` as a
  * timestamp deadline (in seconds); `{ at }` another time, not before
- * `expiresAt`; `{ block }` a block number. Refused with a `SessionPolicyError`
- * before anything is signed: a deadline in the past or out of range, a
- * timestamp deadline before `expiresAt`, a `minInterval` under 24 (reason
- * "deadline-terms"), and any deployment `assertDeadlineCapable` does not pass
- * (reason "deadline-unsupported"; today's `TESTNET_DEPLOYMENT` is one: it has
- * no return path). Off unless asked. The key can still spend within its scope
- * after the deadline until a return commits: up to about 3 x `maxPerTx` per
- * cell with a timestamp deadline and a keeper on every block (README).
+ * `expiresAt`; `{ block }` a block number the chain cannot reach before
+ * `expiresAt` (`DEADLINE_FASTEST_BLOCK_SECONDS`). Refused with a
+ * `SessionPolicyError` before anything is signed: a deadline in the past or out
+ * of range, a timestamp deadline before `expiresAt` or a block deadline that
+ * could come before it, a `minInterval` under 24 (reason "deadline-terms"), and
+ * any deployment `assertDeadlineCapable` does not pass (reason
+ * "deadline-unsupported"; every legacy deployment is one). Off unless asked.
+ * The key can still spend within its scope after the deadline until a return
+ * commits: up to about 3 x `maxPerTx` per cell with a timestamp deadline and a
+ * keeper on every block (README).
  */
 export async function openSession(
   owner: ccc.Signer,
@@ -1186,6 +1188,19 @@ export async function openSession(
 /** The smallest `minInterval` a session with a deadline may have (design, "T6 in detail"). */
 export const DEADLINE_MIN_INTERVAL = 24n;
 
+/**
+ * The block interval, in seconds, `openSession` assumes when it checks a
+ * `{ block }` deadline against `expiresAt` (review I3, 8 Dec): the block must be
+ * at least `ceil((expiresAt - now) / 8)` blocks above the tip. 8 s is the
+ * fastest average CKB's difficulty adjustment aims for (`MIN_BLOCK_INTERVAL` in
+ * ckb-chain-spec's consensus.rs: an epoch of at most 1800 blocks over its
+ * 4-hour target); real blocks are slower on average, so the deadline usually
+ * lands later than expiresAt, not earlier. A sudden rise in
+ * hash rate, before the next epoch adjusts, can beat it; that only lets the
+ * owner's funds come back early (a liveness cost for the user, never a loss).
+ */
+export const DEADLINE_FASTEST_BLOCK_SECONDS = 8n;
+
 /** The raw since `openSession`'s `deadline` option stands for, after its checks. */
 async function deadlineSince(
   session: Session,
@@ -1224,7 +1239,21 @@ async function deadlineSince(
     } catch (e) {
       throw refuse(e instanceof Error ? e.message : String(e));
     }
-    if (deadline.block <= (await client.getTip())) throw refuse(`block ${deadline.block} is not in the future`);
+    const tip = await client.getTip();
+    if (deadline.block <= tip) throw refuse(`block ${deadline.block} is not in the future`);
+    // Like `{ at }`, not before expiresAt (review I3, 8 Dec): the chain must not
+    // be able to reach the block while the browser still uses the session, even
+    // at the fastest block rate CKB sustains (DEADLINE_FASTEST_BLOCK_SECONDS).
+    const left = Number.isFinite(expiresAt.getTime()) ? BigInt(Math.ceil((expiresAt.getTime() - Date.now()) / 1000)) : 0n;
+    if (left > 0n) {
+      const earliest = tip + (left + DEADLINE_FASTEST_BLOCK_SECONDS - 1n) / DEADLINE_FASTEST_BLOCK_SECONDS;
+      if (deadline.block < earliest) {
+        throw refuse(
+          `block ${deadline.block} could be reached before expiresAt: at ${DEADLINE_FASTEST_BLOCK_SECONDS} s a block from ` +
+            `the tip (${tip}), use block ${earliest} or later, or "expiresAt" for a timestamp deadline`,
+        );
+      }
+    }
     return since;
   }
   throw refuse('use "expiresAt", { at: Date } or { block: bigint }');

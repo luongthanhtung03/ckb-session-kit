@@ -17,7 +17,7 @@ import { DEFAULT_SCRIPT_ALWAYS_SUCCESS, Resource, Verifier } from "ckb-testtool"
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { DEADLINE_CAPABLE_BINARIES } from "../src/lock.js";
-import { PREVIOUS_BINARY, NEW_BINARY, NEW_CODE_HASH, REQUIRE } from "./fixtures/lock-binaries.js";
+import { HOST_BUILD, PREVIOUS_BINARY, NEW_BINARY, NEW_CODE_HASH, NEW_IS_DEPLOYED, REQUIRE, newBinaryDeployment } from "./fixtures/lock-binaries.js";
 
 const E = {
   BAD_ARGS: 10,
@@ -163,8 +163,15 @@ it.runIf(REQUIRE)("the new session-lock binary is present", () => {
 });
 
 describe.skipIf(!NEW_BINARY)("session lock, return mode (deadline revoke)", () => {
-  it("the new binary is on DEADLINE_CAPABLE_BINARIES (update the list when the contract changes)", () => {
+  // A host-specific build (HOST_LOCK_BUILD, CI on Linux) has other bytes than the
+  // deployed Windows build: the lock-hash job checks the source against the
+  // deployed hash there, and this file tests the host build's behaviour (review I4).
+  it.skipIf(HOST_BUILD && !NEW_IS_DEPLOYED)("the new binary is on DEADLINE_CAPABLE_BINARIES (update the list when the contract changes)", () => {
     expect(DEADLINE_CAPABLE_BINARIES).toContain(NEW_CODE_HASH);
+  });
+  it.runIf(HOST_BUILD && !NEW_IS_DEPLOYED)("a host build is tested without being claimed: its hash is not on DEADLINE_CAPABLE_BINARIES", () => {
+    expect(DEADLINE_CAPABLE_BINARIES).not.toContain(NEW_CODE_HASH);
+    expect(newBinaryDeployment().codeHash).toBe(NEW_CODE_HASH);
   });
 
   describe("accepted", () => {

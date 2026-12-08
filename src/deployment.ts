@@ -1,6 +1,7 @@
 import { ccc } from "@ckb-ccc/core";
 import {
   DEADLINE_CAPABLE_BINARIES,
+  frozenDeployment,
   markDeadlineCapable,
   TESTNET_LEGACY_DEPLOYMENTS,
   type DeadlineCapable,
@@ -102,7 +103,10 @@ export function deadlineLengthsParse(deployment: Pick<SessionLockDeployment, "co
  *
  * Run `assertCurrentDeployment` as well: it refuses legacy deployments.
  */
-export async function assertDeadlineCapable(client: ccc.Client, deployment: SessionLockDeployment): Promise<DeadlineCapable> {
+export async function assertDeadlineCapable(client: ccc.Client, given: SessionLockDeployment): Promise<DeadlineCapable> {
+  // Check, and vouch for, one copy: a change to the caller's object during the
+  // lookup or afterwards changes neither (review I1, 8 Dec).
+  const deployment = frozenDeployment(given);
   const hashType = ccc.hashTypeFrom(deployment.hashType);
   if (hashType !== "data1" && hashType !== "data2") {
     throw new SessionPolicyError(

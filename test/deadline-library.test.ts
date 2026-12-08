@@ -17,6 +17,13 @@ vi.mock("../src/lock.js", async (importOriginal) => {
   const { hashCkb, hexFrom } = (await import("@ckb-ccc/core")).ccc;
   // Importing anything that imports src/lock.js here would deadlock the mock.
   const capable = [hashCkb(hexFrom("0x7f454c46" + "dd".repeat(60)))];
+  // A host-specific build (HOST_LOCK_BUILD, CI on Linux) runs below as a stand-in
+  // deployment with its own hash, so it is listed here, in this mock only (review I4).
+  if (process.env.HOST_LOCK_BUILD) {
+    const { findLockBinaries } = await import("./fixtures/lock-binary-files.js");
+    const legacy = actual.TESTNET_LEGACY_DEPLOYMENTS.map((d) => hexFrom(d.codeHash));
+    for (const f of findLockBinaries()) if (!legacy.includes(f.hash) && !capable.includes(f.hash)) capable.push(f.hash);
+  }
   // The real list stays on it too: the CKB-VM cases below run the built binary as a deployment.
   return { ...actual, DEADLINE_CAPABLE_BINARIES: Object.freeze([...actual.DEADLINE_CAPABLE_BINARIES, ...capable]) };
 });
@@ -41,7 +48,7 @@ import {
   type SessionLockDeployment,
   type SessionLockParams,
 } from "../src/lock.js";
-import { closeSession, findOwnedSessionCells, keyLockOf, openSession, recoverSessions, sessionLockOf, type OnChainBinding } from "../src/onchain.js";
+import { closeSession, DEADLINE_FASTEST_BLOCK_SECONDS, findOwnedSessionCells, keyLockOf, openSession, recoverSessions, sessionLockOf, type OnChainBinding } from "../src/onchain.js";
 import { findExpiredSessions, findExpiredSessionsPage, planReturns, revokeExpired } from "../src/revoke.js";
 import { createSession, SessionPolicyError, type Session } from "../src/session.js";
 import { deserializeSession, serializeSession } from "../src/store.js";
@@ -171,6 +178,40 @@ describe("args builders need a DeadlineCapable (T19: no deadline args for an unc
     const capable = await capableFor();
     expect(() => sessionLockScript(TESTNET_DEPLOYMENT, { ...base, deadline: { since, capable } })).toThrow(TypeError);
     expect(ccc.bytesFrom(sessionLockScript(CAPABLE, { ...base, deadline: { since, capable } }).args)).toHaveLength(88);
+  });
+  it("a DeadlineCapable keeps a frozen copy: changing the caller's object afterwards changes nothing checked (review I1)", async () => {
+    const mine = structuredClone(CAPABLE) as { codeHash: string; hashType: string; cellDep: { outPoint: { txHash: string; index: string }; depType: string } };
+    const capable = await capableFor(mine as SessionLockDeployment);
+    // The caller turns its object into another deployment of the lock, field by field.
+    mine.codeHash = ccc.hexFrom(TESTNET_LEGACY_DEPLOYMENTS[0].codeHash);
+    mine.hashType = "data1";
+    mine.cellDep.outPoint.txHash = h("ab");
+    mine.cellDep.outPoint.index = "0x7";
+    mine.cellDep.depType = "depGroup";
+    expect(capable.deployment).toEqual({
+      codeHash: ccc.hexFrom(CAPABLE.codeHash),
+      hashType: "data2",
+      cellDep: { outPoint: { txHash: ccc.hexFrom(CAPABLE.cellDep.outPoint.txHash), index: "0x0" }, depType: "code" },
+    });
+    expect(capable.deployment).not.toBe(mine);
+    for (const o of [capable, capable.deployment, capable.deployment.cellDep, capable.deployment.cellDep.outPoint]) expect(Object.isFrozen(o)).toBe(true);
+    expect(() => {
+      (capable.deployment as { codeHash: string }).codeHash = mine.codeHash;
+    }).toThrow(TypeError);
+    // The changed object is now another deployment: refused; the checked one still builds.
+    expect(() => sessionLockScript(mine as SessionLockDeployment, { ...base, deadline: { since, capable } })).toThrow(/another deployment/);
+    expect(ccc.bytesFrom(sessionLockScript(CAPABLE, { ...base, deadline: { since, capable } }).args)).toHaveLength(88);
+  });
+  it("a change to the caller's object during the code lookup does not change what was checked (review I1)", async () => {
+    const mine = structuredClone(CAPABLE) as { codeHash: string };
+    const client = new ccc.ClientPublicTestnet();
+    vi.spyOn(client, "getCellLive").mockImplementation(async (op) => {
+      mine.codeHash = ccc.hexFrom(TESTNET_LEGACY_DEPLOYMENTS[0].codeHash); // mid-check
+      return cellAt([capableCodeCell])(op);
+    });
+    const capable = await assertDeadlineCapable(client, mine as unknown as SessionLockDeployment);
+    expect(capable.deployment.codeHash).toBe(ccc.hexFrom(CAPABLE.codeHash));
+    expect(() => sessionLockScript(mine as unknown as SessionLockDeployment, { ...base, deadline: { since, capable } })).toThrow(TypeError);
   });
   it("without a deadline, the builders write the same 80/112/128/160 bytes as before", () => {
     expect(ccc.bytesFrom(sessionLockArgs(base))).toHaveLength(80);
@@ -306,6 +347,26 @@ describe("openSession({ deadline })", () => {
   it("a block deadline at or below the tip is refused", async () => {
     const r = await open(CAPABLE, { deadline: { block: 20_000_000n } });
     expect(r.result).toMatchObject({ reason: "deadline-terms" });
+  });
+  it("a block deadline the chain could reach before expiresAt is refused (review I3, 8 s a block)", async () => {
+    // Tip 20,000,000; expiresAt in 1 h = 3600 s = 450 blocks at DEADLINE_FASTEST_BLOCK_SECONDS.
+    expect(DEADLINE_FASTEST_BLOCK_SECONDS).toBe(8n);
+    for (const block of [20_000_001n, 20_000_449n]) {
+      const r = await open(CAPABLE, { deadline: { block } });
+      expect(r.result).toMatchObject({ reason: "deadline-terms" });
+      expect((r.result as Error).message).toMatch(/before expiresAt.*use block 20000450 or later/);
+      expect(r.sent).toHaveLength(0);
+    }
+    const ok = await open(CAPABLE, { deadline: { block: 20_000_450n } });
+    expect((ok.result as { binding: OnChainBinding }).binding.deadline).toBe(20_000_450n);
+    expect(ok.sent).toHaveLength(1);
+  });
+  it("the block check scales with expiresAt: 10 minutes away needs 75 blocks", async () => {
+    const short = newSession(600_000);
+    const early = await open(CAPABLE, { deadline: { block: 20_000_074n } }, undefined, short);
+    expect(early.result).toMatchObject({ reason: "deadline-terms" });
+    const ok = await open(CAPABLE, { deadline: { block: 20_000_075n } }, undefined, newSession(600_000));
+    expect(ok.result).not.toBeInstanceOf(Error);
   });
   it("a timestamp above 2^35 s is refused", async () => {
     const r = await open(CAPABLE, { deadline: { at: new Date(Number((1n << 35n) + 10n) * 1000) } });

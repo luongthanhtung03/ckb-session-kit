@@ -63,6 +63,19 @@ docs/design/deadline-revoke-impl-notes.md.
 - Tests: the whole session-lock CKB-VM suite runs on the deployed binary, on
   the new binary with legacy args, and on the new binary with malformed and
   well-formed deadlines appended.
+- `openSession` refuses a `{ block }` deadline the chain could reach before
+  `expiresAt` (reason `"deadline-terms"`), as it refuses an earlier `{ at }`:
+  the block must be at least `ceil((expiresAt - now) / 8)` above the tip, 8 s
+  (new export `DEADLINE_FASTEST_BLOCK_SECONDS`) being CKB's fastest target block
+  interval (review I3).
+- `assertDeadlineCapable` checks, and its `DeadlineCapable` keeps, a deep-frozen
+  copy of the deployment, not the caller's object: changing that object later
+  no longer changes what `sessionLockScript` compares against (review I1).
+- CI: the `session-lock` job rebuilds the lock itself on every run (dependencies
+  stay cached) and runs the deadline, fuzz and property CKB-VM suites against
+  that build, with `HOST_LOCK_BUILD=1` so the Linux build's behaviour is tested
+  without claiming its host-specific hash; the `lock-hash` job still checks the
+  deployed hash (review I4).
 
 ## 2.6.0 (2026-12-07)
 

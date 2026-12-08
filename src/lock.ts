@@ -115,12 +115,32 @@ export const DEADLINE_CAPABLE_BINARIES: readonly ccc.Hex[] = Object.freeze([
  * object, so a deadline cannot be written for an unchecked deployment.
  */
 export interface DeadlineCapable {
-  readonly deployment: SessionLockDeployment;
+  /** A deep-frozen copy of the deployment that was checked, not the caller's object (review I1, 8 Dec). */
+  readonly deployment: Readonly<SessionLockDeployment>;
 }
 const capableValues = new WeakSet<object>();
+
+/**
+ * @internal A normalised, deep-frozen copy of `d` (hex code hash, hash type,
+ * out point and dep type): what `assertDeadlineCapable` checks and what a
+ * `DeadlineCapable` keeps, so a caller that changes its own object afterwards
+ * changes neither (review I1, 8 Dec). Not exported from the package index.
+ */
+export function frozenDeployment(d: SessionLockDeployment): Readonly<SessionLockDeployment> {
+  const op = ccc.OutPoint.from(d.cellDep.outPoint);
+  return Object.freeze({
+    codeHash: ccc.hexFrom(d.codeHash),
+    hashType: ccc.hashTypeFrom(d.hashType),
+    cellDep: Object.freeze({
+      outPoint: Object.freeze({ txHash: op.txHash, index: ccc.numToHex(op.index) }),
+      depType: ccc.depTypeFrom(d.cellDep.depType),
+    }),
+  });
+}
+
 /** @internal Used by `assertDeadlineCapable` only; not exported from the package index. */
 export function markDeadlineCapable(deployment: SessionLockDeployment): DeadlineCapable {
-  const v: DeadlineCapable = Object.freeze({ deployment });
+  const v: DeadlineCapable = Object.freeze({ deployment: frozenDeployment(deployment) });
   capableValues.add(v);
   return v;
 }

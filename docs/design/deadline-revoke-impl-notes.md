@@ -202,9 +202,56 @@ fixes, each with tests that failed before the fix:
   page and the next cursor. The planted-cell limitation (cost, not blindness)
   is in docs/API.md.
 
-Not changed: I1 (`DeadlineCapable` frozen shallowly), I2 (the contract's
-timestamp bound; it would change the binary hash), I3 (`{ block }` deadlines
-not compared with `expiresAt`), I4 (CI does not rebuild the binary it tests).
+Info findings, fixed after the deploy (library, tests and CI only; the
+contract source and the deployed `0x9007…` are unchanged):
+
+- **I1** `DeadlineCapable` kept the caller's deployment object, so a caller that
+  changed it after `assertDeadlineCapable` passed the `sessionLockScript`
+  check against another deployment. `assertDeadlineCapable` now copies the
+  deployment first (`frozenDeployment`, `src/lock.ts`: hex code hash, hash type,
+  out point, dep type, every level frozen), checks that copy (a change during
+  the cell-dep lookup changes nothing either) and the `DeadlineCapable` keeps
+  it. Tests change every field of the caller's object afterwards, and the code
+  hash during the lookup.
+- **I3** `{ block }` deadlines are now compared with `expiresAt`, as `{ at }`
+  is. Decision: refuse, with no opt-in. A block number has no time of its own,
+  so the check assumes the fastest block rate the chain aims for:
+  `DEADLINE_FASTEST_BLOCK_SECONDS` = 8 (`MIN_BLOCK_INTERVAL` in
+  ckb-chain-spec's consensus.rs, the 4-hour epoch target over at most 1800
+  blocks). The block must be at least `ceil((expiresAt - now) / 8)` above the
+  tip `openSession` reads, so even blocks at 8 s cannot reach it while the
+  browser still uses the session. Reasons: the design already says a deadline
+  before `expiresAt` "would let anyone end the session while the browser still
+  uses it" (the `{ at }` rule), and an opt-in would be a way to choose that
+  failure; average blocks are slower than 8 s, so a block deadline that passes
+  usually lands after `expiresAt`, not before. What it does not cover: a sudden
+  rise in hash rate before the next epoch adjustment can still bring the block
+  earlier. That costs liveness only (the funds return to the owner), the same
+  class as the finding. An app that thinks in blocks (subscriptions) sets
+  `expiresAt` to match, or uses `"expiresAt"`.
+- **I4** CI now builds the binary it tests. The `session-lock` job (Linux)
+  cleans the lock's own artifacts before `cargo build` (`cargo clean -p
+  session-lock`; dependencies stay cached), prints the build's hash, and runs
+  `test/session-lock.test.ts`, `test/deadline-revoke.test.ts`,
+  `test/deadline-fuzz.test.ts`, `test/deadline-library.test.ts` and the four
+  `test/property-*.test.ts` files against it with `REQUIRE_LOCK_TESTS`. A
+  Linux build is not byte-identical to the deployed Windows gnu build, so the
+  job sets `HOST_LOCK_BUILD=1`: the tests run the build under a stand-in
+  deployment with its own code hash (`newBinaryDeployment`,
+  `test/fixtures/lock-binaries.ts`; listed in `deadline-library`'s mocked
+  allowlist only), skip "the new binary is on `DEADLINE_CAPABLE_BINARIES`" and
+  instead check that the host build's hash is *not* claimed. Whether the source
+  is the deployed code stays the `lock-hash` job's check (Windows, rustc 1.99.0
+  gnu, fresh build, against deployment/testnet.json). Without `HOST_LOCK_BUILD`
+  (the maintainer's machine) a build that is not `0x9007…` still fails, as
+  before. Checked locally with a stand-in for a Linux build (the same source
+  built with rustc 1.95.0, data hash `0x5b9d0d31…`) as the only binary at the
+  standard path: 831 passed, 148 skipped (the 2.6.0-binary cases) in those
+  eight files; without `HOST_LOCK_BUILD` the same layout fails, as intended.
+  Not run in GitHub Actions yet (branch not pushed).
+
+Not changed: I2 (the contract's timestamp bound): it would change the binary
+hash, and `0x9007…` is deployed. For the next contract change.
 
 ## Needs a human decision
 
@@ -217,13 +264,9 @@ not compared with `expiresAt`), I4 (CI does not rebuild the binary it tests).
 2. **CI on this branch.** The `lock-hash` job (windows-latest, rustc 1.99.0
    gnu) rebuilds the current source and compares it with
    `deployment/testnet.json`, which records `0x9007…` since the 8 Dec deploy,
-   so it should pass now (not yet run in CI: the branch is not pushed). The `session-lock` job builds the current source (the new
-   binary) to the standard path and runs only `test/session-lock.test.ts`: its
-   new-binary variants run and the deployed-binary variant skips. The fuzz and
-   deadline test files are not part of that job. With `REQUIRE_LOCK_TESTS` set
-   and no deployed binary present, `test/fuzz/harness.ts` would not skip, so
-   adding the fuzz files to that job needs the deployed binary as well.
-   Nothing here changes `.github/workflows`.
+   so it should pass now (not yet run in CI: the branch is not pushed). The
+   `session-lock` job now runs the deadline, fuzz and property files too, on a
+   fresh Linux build (I4 above). Both need a first run in GitHub Actions.
 3. **The open decisions above**, especially 5 (subscriptions) and 1 (fee cap form).
 4. **An adversarial review of this code** (design "Plan", step 4) before any deploy.
 

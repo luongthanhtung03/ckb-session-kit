@@ -44,12 +44,18 @@ jobs:
       # Pack, install the tarball into an empty project, use it from there.
       - run: npm run pack:check
 
-  # The on-chain session lock: build the Rust contract for RISC-V, then run the
-  # whole suite against it in the real CKB-VM (ckb-testtool + ckb-debugger).
+  # The on-chain session lock: build the Rust contract for RISC-V from this
+  # source, then run every CKB-VM suite against that build (ckb-testtool +
+  # ckb-debugger): the lock's rules, the deadline return path, the property
+  # fuzz and the library's returns. A Linux build has other bytes than the
+  # deployed Windows build (rust-toolchain.toml), so HOST_LOCK_BUILD tells the
+  # tests to test its behaviour without claiming its hash: whether this source
+  # is the deployed code is the lock-hash job's question (test/fixtures/lock-binaries.ts).
   session-lock:
     runs-on: ubuntu-latest
     env:
       REQUIRE_LOCK_TESTS: "1"
+      HOST_LOCK_BUILD: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -66,9 +72,13 @@ jobs:
             ~/.cargo/git/db
             contracts/session-lock/target
           key: session-lock-${{ runner.os }}-${{ hashFiles('contracts/session-lock/rust-toolchain.toml', 'contracts/session-lock/Cargo.lock') }}
+      # The cache keeps dependencies; the lock itself is always rebuilt, so the
+      # binary tested is the build of this commit, never a cached one.
       - name: Build the session lock
         working-directory: contracts/session-lock
-        run: cargo build --release --locked
+        run: |
+          cargo clean --release --locked -p session-lock --target riscv64imac-unknown-none-elf
+          cargo build --release --locked
       - name: Install ckb-debugger
         run: |
           version=v1.1.1
@@ -84,7 +94,19 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npx vitest run test/session-lock.test.ts
+      # Name the binary the tests find, and its (Linux-specific) data hash, in the log.
+      - name: Show the build under test
+        run: node -e "const{ccc}=require('@ckb-ccc/core');const b=require('fs').readFileSync(process.argv[1]);console.log(process.argv[1],b.length,'bytes',ccc.hashCkb(b))" contracts/session-lock/target/riscv64imac-unknown-none-elf/release/session-lock
+      - run: >-
+          npx vitest run
+          test/session-lock.test.ts
+          test/deadline-revoke.test.ts
+          test/deadline-fuzz.test.ts
+          test/deadline-library.test.ts
+          test/property-fuzz.test.ts
+          test/property-groups.test.ts
+          test/property-library.test.ts
+          test/property-subscription.test.ts
 
   # The deployed session lock, rebuilt from this source: its data hash must equal
   # the code hash in deployment/testnet.json. Windows, because the deployed binary

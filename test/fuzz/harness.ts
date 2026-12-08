@@ -14,8 +14,8 @@ import { ccc } from "@ckb-ccc/core";
 import { filterCell } from "@ckb-ccc/core/advanced";
 import { Resource, Verifier } from "ckb-testtool";
 import { readFileSync } from "node:fs";
-import { deadlineWellFormed, REVOKE_FEE_CAP, TESTNET_DEPLOYMENT } from "../../src/lock.js";
-import { PREVIOUS_BINARY, NEW_BINARY, NEW_CODE, NEW_CODE_HASH, REQUIRE } from "../fixtures/lock-binaries.js";
+import { deadlineWellFormed, REVOKE_FEE_CAP } from "../../src/lock.js";
+import { PREVIOUS_BINARY, NEW_BINARY, NEW_CODE, NEW_CODE_HASH, REQUIRE, newBinaryDeployment } from "../fixtures/lock-binaries.js";
 
 /**
  * The deployed binary: since 8 Dec 2026 `TESTNET_DEPLOYMENT` is the build of the
@@ -127,10 +127,8 @@ const rotl = (x: number, k: number) => ((x << k) | (x >>> (32 - k))) >>> 0;
 type TtTransaction = Parameters<Resource["deployCell"]>[1];
 const LOCK_CODE = NEW_CODE ?? "0x";
 export const LOCK_CODE_HASH = ccc.hashCkb(LOCK_CODE);
-export const DEPLOYMENT = TESTNET_DEPLOYMENT;
-if (NEW_CODE && LOCK_CODE_HASH !== DEPLOYMENT.codeHash) {
-  throw new Error("the built session lock is not the deployed one: run npm run check:lock-hash");
-}
+/** `TESTNET_DEPLOYMENT`, or its stand-in for a host build under HOST_LOCK_BUILD (fixtures/lock-binaries.ts). */
+export const DEPLOYMENT = newBinaryDeployment();
 
 /** Which session-lock code a `Cells` store runs: the deployed one by default. */
 export interface LockCode {

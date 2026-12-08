@@ -109,13 +109,17 @@ deadline into the session's args (8 more bytes: 88, 120, 136 or 168). After it,
 anyone may send the session's cells back to the owner with no signature
 (`revokeExpired`); see [Deadline revoke](#deadline-revoke). `"expiresAt"` uses
 `session.policy.expiresAt` as a timestamp deadline in seconds; `{ at }` another
-time, not before `expiresAt`; `{ block }` a block number above the tip. Off
-unless asked. Refused with `SessionPolicyError` before anything is signed:
-reason `"deadline-terms"` for a deadline in the past or out of range, a
-timestamp before `expiresAt`, or a `minInterval` under `DEADLINE_MIN_INTERVAL`
-(24); reason `"deadline-unsupported"` for any deployment `assertDeadlineCapable`
-does not pass. Today's `TESTNET_DEPLOYMENT` is one of those: no binary with the
-return path is deployed yet. The binding then carries `deadline` (the raw
+time, not before `expiresAt`; `{ block }` a block number above the tip that
+the chain cannot reach before `expiresAt`: at least `ceil((expiresAt - now) /
+8)` blocks above it, 8 s (`DEADLINE_FASTEST_BLOCK_SECONDS`) being CKB's fastest
+target block interval. Off unless asked. Refused with `SessionPolicyError`
+before anything is signed: reason `"deadline-terms"` for a deadline in the past
+or out of range, a timestamp before `expiresAt` or a block that could come
+before it, or a `minInterval` under `DEADLINE_MIN_INTERVAL` (24); reason
+`"deadline-unsupported"` for any deployment `assertDeadlineCapable` does not
+pass (every legacy deployment; `TESTNET_DEPLOYMENT` passes since 8 Dec 2026).
+The `DeadlineCapable` it returns keeps a frozen copy of the deployment it
+checked. The binding then carries `deadline` (the raw
 since), and every later call finds the cells by it. Each such cell occupies 8
 CKB more (129 CKB, 161 with a recipient; a token session 258, 290).
 
