@@ -3,7 +3,7 @@
 This project follows [semantic versioning](https://semver.org/). The session lock is
 deployed on CKB **testnet only**; there is no mainnet deployment yet.
 
-## Unreleased
+## 2.7.0 (2026-12-09)
 
 A deadline revoke path, built, reviewed and deployed on testnet (8 Dec 2026):
 a new session-lock binary (code hash 0x9007…, tx 0x33675bda…5360) is now

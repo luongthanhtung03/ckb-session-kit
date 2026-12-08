@@ -3,7 +3,7 @@
 Status: **built and tested on branch `w11/deadline-revoke`; binary `0x9007…`
 deployed on testnet 8 Dec 2026 (tx `0x33675bdaab6590e3b6ca071c0bfc35e301850fbcfbc5792fbe74ce0859f35360`)
 and set as `TESTNET_DEPLOYMENT` on this branch; `0xab41…` moved to
-`TESTNET_LEGACY_DEPLOYMENTS`. Not released.** An independent code review (8 Dec) found nothing in the contract; its
+`TESTNET_LEGACY_DEPLOYMENTS`. Released in 2.7.0 (9 Dec 2026).** An independent code review (8 Dec) found nothing in the contract; its
 three library findings (L1-L3) are fixed, see "After the code review" below. Implements [deadline-revoke.md](deadline-revoke.md)
 as revised after [deadline-revoke-review.md](deadline-revoke-review.md). This
 file lists what was built, where the code departs from the design or settles

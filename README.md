@@ -4,7 +4,7 @@ Browser-held self-custody sessions for CKB applications.
 
 **Live demo:** [ckb-session-kit.vercel.app](https://ckb-session-kit.vercel.app/) — connect a wallet, sign once to open a session, pay with no popups while the network enforces the limits, sign once to close (CKB testnet).
 
-**Status: v2.6.0 on npm, on CKB testnet (not audited, no mainnet deployment).** Built in the open during my CKBuilder programme.
+**Status: v2.7.0 on npm, on CKB testnet (not audited, no mainnet deployment).** Built in the open during my CKBuilder programme.
 
 | When | Milestone |
 |---|---|
@@ -13,7 +13,7 @@ Browser-held self-custody sessions for CKB applications.
 | w/c 19 Oct | ✅ Session lock script (Rust) — outflow limit, recipient, rate limit enforced on-chain; deployed to testnet |
 | w/c 26 Oct | ✅ Delegate, act repeatedly with no wallet dialog, revoke — library + demo (v0.2) |
 | w/c 2 Nov | ✅ Survives reload; ✅ device-loss recovery |
-| w/c 7 Dec | v2.6.0 on npm (v1.0 was published on 27 Oct) |
+| w/c 7 Dec | v2.7.0 on npm: deadline revoke, a new session lock on testnet (v1.0 was published on 27 Oct) |
 
 ## The problem
 
@@ -44,11 +44,22 @@ The problem is not specific to that application.
 npm install ckb-session-kit
 ```
 
-[ckb-session-kit on npm](https://www.npmjs.com/package/ckb-session-kit) (v2.6.0, ESM, Node 20 or later
+[ckb-session-kit on npm](https://www.npmjs.com/package/ckb-session-kit) (v2.7.0, ESM, Node 20 or later
 and browsers). The API is in [docs/API.md](docs/API.md); the walkthrough in
 [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md); adding a session to an existing CCC
 dApp, with CrowdCell as the example, in
 [docs/integration-walkthrough.md](docs/integration-walkthrough.md).
+
+New in 2.7.0: a session can carry an on-chain deadline. Once it has passed,
+anyone (a keeper, the app's server, the owner's other device) can send the
+session's cells back to the owner's lock with no signature (`openSession(...,
+{ deadline: "expiresAt" })`, `revokeExpired`, `findExpiredSessions`,
+examples/keeper.ts). This needs a new session-lock binary, deployed on testnet
+on 8 Dec 2026 as `TESTNET_DEPLOYMENT`; sessions opened under the previous one
+stay spendable, closable and recoverable through `TESTNET_LEGACY_DEPLOYMENTS`.
+Proven on testnet by `npm run smoke:deadline` and `npm run smoke:keeper`;
+details in [Deadline revoke](#deadline-revoke-on-testnet) and
+[CHANGELOG.md](CHANGELOG.md).
 
 New in 2.6.0: payments and subscription charges no longer fail with a false
 `"payout-busy"`, `"fee-busy"`, `"no-payout-cell"` or `"no-fee-cell"` when the
@@ -689,7 +700,7 @@ is confirmed.
 | recipient | yes | yes, if `scope.recipients` has one entry (`openSession` reads it from the scope) |
 | rate limit | — | yes, per cell (`min_interval` blocks) |
 | revocation | — | only by an owner transaction (`closeSession` / `recoverSessions`) |
-| deadline (testnet since 8 Dec 2026, unreleased) | — | anyone may return the funds to the owner after it, if someone does; the key keeps working until then (see below) |
+| deadline (2.7.0, testnet since 8 Dec 2026) | — | anyone may return the funds to the owner after it, if someone does; the key keeps working until then (see below) |
 
 ### If a session key leaks
 
@@ -724,7 +735,7 @@ session](#which-wallets-can-own-a-session).
 A session-lock cell occupies 121 CKB (153 CKB with a recipient), so its balance
 and its change must stay above that.
 
-### Deadline revoke (on testnet, unreleased)
+### Deadline revoke (on testnet)
 
 `expiresAt` revokes nothing on chain, and only the owner's transaction does. A
 session opened with a deadline adds a second way: once the deadline has passed,
