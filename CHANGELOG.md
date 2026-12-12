@@ -3,6 +3,21 @@
 This project follows [semantic versioning](https://semver.org/). The session lock is
 deployed on CKB **testnet only**; there is no mainnet deployment yet.
 
+## Unreleased (2.7.1 candidate)
+
+### Fixed
+- `REVIEWED_OWNER_LOCK_BUILDS` lists JoyID's new testnet build, data hash
+  `0x7821abbf9119f9accc9ba81c4f5d90b69afc4efeaf5886ecf31b2198b10806b7`
+  (deployed 10 Dec 2026, tx `0x862537e61bfb73ce065ec7e7b3a5807d36cf2fdc9d41a215e265ddcfd51fcd8a`).
+  Since that upgrade, opening a session or subscription for a JoyID owner on
+  testnet raised `"owner-lock-build-unreviewed"`, which apps that stop on it
+  (CrowdCell) show as sessions being unavailable. Reviewed against the build it
+  replaced by strings and a disassembly diff: it adds a SPHINCS+ signature path
+  over the same sighash_all message and no partial-signing mode
+  (docs/evidence/2026-12-12-joyid-testnet-build.md, docs/design/owner-locks.md).
+  The replaced build `0xd2c0f2f6…` stays listed. Mainnet JoyID is unchanged.
+  The session lock binary is unchanged.
+
 ## 2.7.0 (2026-12-09)
 
 A deadline revoke path, built, reviewed and deployed on testnet (8 Dec 2026):

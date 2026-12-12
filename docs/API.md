@@ -415,7 +415,8 @@ holds later.
 ### `REVIEWED_OWNER_LOCK_BUILDS`, type `OwnerLockBuild`
 The reviewed builds, frozen: `{ lock, network, codeHash, dataHash, review }`
 per entry, where `codeHash` is the type id and `dataHash` the hash of the code
-cell's data, read from the live cells on 7 Nov 2026:
+cell's data, read from the live cells on 7 Nov 2026 (the second JoyID testnet
+build on 12 Dec 2026; the build it replaced stays listed):
 
 | Lock | Network | Data hash | Review |
 |---|---|---|---|
@@ -424,6 +425,7 @@ cell's data, read from the live cells on 7 Nov 2026:
 | Nostr lock | mainnet | `0x2effea19ff3024b5b0fb4c0c59c379e7610110e7e3fe7ae003247b1115e59795` | source, cryptape/nostr-binding `eef134e` |
 | Omnilock | testnet | `0x6b29b6f10346b43c540e53806ba88ba0fe3a0c3a29d7448ef555840c8f8318fa` | the deployed build; source not identified |
 | JoyID | testnet | `0xd2c0f2f621a337007e046f0ed65f8fe29112c32a00ea1e43c2f8059fd42ca6d7` | the deployed build; documentation only |
+| JoyID | testnet | `0x7821abbf9119f9accc9ba81c4f5d90b69afc4efeaf5886ecf31b2198b10806b7` | deployed 10 Dec 2026; compared with `0xd2c0f2f6…` by strings and disassembly: adds a SPHINCS+ path over the same sighash_all message ([evidence](evidence/2026-12-12-joyid-testnet-build.md)) |
 | Nostr lock | testnet | `0x2effea19ff3024b5b0fb4c0c59c379e7610110e7e3fe7ae003247b1115e59795` | the same binary as mainnet |
 
 ### `assertPlainXudt(type, client)`

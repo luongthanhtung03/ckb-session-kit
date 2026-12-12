@@ -42,6 +42,18 @@ describe("REVIEWED_OWNER_LOCK_BUILDS", () => {
     );
     expect(Object.isFrozen(REVIEWED_OWNER_LOCK_BUILDS)).toBe(true);
   });
+
+  it("lists both JoyID testnet builds: the one live since 10 Dec 2026 and the one it replaced", async () => {
+    const joyId = await testnet.getKnownScript(ccc.KnownScript.JoyId);
+    const builds = REVIEWED_OWNER_LOCK_BUILDS.filter((b) => b.lock === "JoyID" && b.network === "testnet");
+    expect(builds.map((b) => b.dataHash)).toEqual([
+      "0xd2c0f2f621a337007e046f0ed65f8fe29112c32a00ea1e43c2f8059fd42ca6d7",
+      "0x7821abbf9119f9accc9ba81c4f5d90b69afc4efeaf5886ecf31b2198b10806b7",
+    ]);
+    for (const b of builds) expect(b.codeHash).toBe(joyId.codeHash);
+    const keys = REVIEWED_OWNER_LOCK_BUILDS.map((b) => `${b.codeHash}/${b.dataHash}`);
+    expect(new Set(keys).size).toBe(keys.length);
+  });
 });
 
 describe("checkOwnerLockBuild", () => {

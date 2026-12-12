@@ -912,7 +912,10 @@ export type OwnerLockBuild = {
  * under every lock at once. `openSession` and `openSubscription` read the live
  * code cell and warn (`"owner-lock-build-unreviewed"`) when its data hash is not
  * listed here; they do not refuse. Data hashes read from the live code cells
- * (resolved by type id, as CCC resolves them) on 7 Nov 2026.
+ * (resolved by type id, as CCC resolves them) on 7 Nov 2026, and the second
+ * JoyID testnet build on 12 Dec 2026. A replaced build stays listed: it is the
+ * code earlier sessions were opened against, and a node or indexer that lags
+ * may still serve it.
  */
 export const REVIEWED_OWNER_LOCK_BUILDS: readonly OwnerLockBuild[] = Object.freeze([
   {
@@ -949,6 +952,15 @@ export const REVIEWED_OWNER_LOCK_BUILDS: readonly OwnerLockBuild[] = Object.free
     codeHash: "0xd23761b364210735c19c60561d213fb3beae2fd6172743719eff6920e020baac",
     dataHash: "0xd2c0f2f621a337007e046f0ed65f8fe29112c32a00ea1e43c2f8059fd42ca6d7",
     review: "the build live on testnet when read on 7 Nov 2026, a different binary from mainnet; not examined, documentation review only",
+  },
+  {
+    lock: "JoyID",
+    network: "testnet",
+    codeHash: "0xd23761b364210735c19c60561d213fb3beae2fd6172743719eff6920e020baac",
+    dataHash: "0x7821abbf9119f9accc9ba81c4f5d90b69afc4efeaf5886ecf31b2198b10806b7",
+    review:
+      "deployed 10 Dec 2026 (tx 0x862537e6…cd8a); compared with 0xd2c0f2f6 by strings and disassembly: " +
+      "adds a SPHINCS+ signature path that signs the same sighash_all message; reviewed 12 Dec 2026 (docs/evidence/2026-12-12-joyid-testnet-build.md)",
   },
   {
     lock: "Nostr lock",

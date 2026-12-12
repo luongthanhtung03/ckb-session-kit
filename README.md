@@ -634,6 +634,12 @@ vendor upgrade does not stop sessions from opening; if the code cell cannot be
 read, the warning is `"owner-lock-build-unresolved"`. This covers new sessions
 only: one already open follows the type id.
 
+JoyID replaced its testnet lock on 10 Dec 2026 (data hash `0x7821abbf…`). The
+new build adds a SPHINCS+ signature over the same whole-transaction message and
+is listed in `REVIEWED_OWNER_LOCK_BUILDS` after 2.7.0; under 2.7.0 a JoyID owner
+on testnet gets `"owner-lock-build-unreviewed"`. See
+[docs/evidence/2026-12-12-joyid-testnet-build.md](docs/evidence/2026-12-12-joyid-testnet-build.md).
+
 ## The on-chain session lock
 
 [`contracts/session-lock`](contracts/session-lock/src/main.rs) is a CKB lock script in

@@ -42,6 +42,20 @@ Its deployed binary also contains sub-key and social-recovery structures whose r
 could not read. If you need source-reviewed owners only, do not accept JoyID owners in
 your app.
 
+JoyID testnet, 10 Dec 2026. JoyID replaced its testnet lock (type id `0xd23761b3…`) in
+two transactions on 10 Dec 2026; it now runs data hash `0x7821abbf…06b7` (tx
+`0x862537e6…cd8a`, output 0). We compared it with the build it replaced (`0xd2c0f2f6…`)
+by strings and by a disassembly diff (docs/evidence/2026-12-12-joyid-testnet-build.md).
+It adds one unlocking path: a SPHINCS+ signature, checked by a library it loads from a
+new cell (data hash `0xa99185a8…`), over the message the existing paths sign, computed
+by the same unchanged sighash_all routine, with the public key's hash matched against the
+lock args as in the other paths. It also moves to the secp256r1 library the mainnet build
+already loads. The transaction and witness parsing and the hashing are unchanged; the
+binary still has no CoBuild or open-transaction structures. Its sub-key and
+social-recovery code changed and, as before, was not read in full. The row above
+therefore still holds for this build, with the SPHINCS+ signature as one more kind of
+"passkey signature" that signs the whole transaction.
+
 Sources: nervosnetwork/omnilock `cd764d7` (c/omni_lock.c, c/ckb_identity.h); RFC 0042;
 nervosnetwork/ckb-system-scripts (c/secp256k1_blake160_sighash_all.c,
 c/secp256k1_blake160_multisig_all.c); cryptape/nostr-binding `eef134e`
