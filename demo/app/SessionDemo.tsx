@@ -4,6 +4,9 @@ import { ccc, useCcc, useSigner } from "@ckb-ccc/connector-react";
 import {
   closeSession,
   createSession,
+  DEADLINE_MIN_INTERVAL,
+  decodeSessionArgs,
+  deadlineOf,
   findOwnedSessionCells,
   findSessionCells,
   indexedDbStore,
@@ -15,9 +18,11 @@ import {
   type SessionCells,
 } from "ckb-session-kit";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { DEADLINE_CELL_EXTRA, formatWhen, openWith, returnByMs, returnByProblem, type ReturnBy } from "./deadline";
 import { deployment, everyDeployment, sessionDeployment } from "./deployments";
 import {
   ckb,
+  DeadlineRow,
   describeClose,
   describeFailure,
   explorerAddr,
@@ -29,6 +34,7 @@ import {
   neverSent,
   openKept,
   paymentState,
+  ReturnByPicker,
   short,
   type LogEntry,
 } from "./shared";
@@ -208,7 +214,7 @@ export default function SessionDemo() {
             onRecover={async () => {
               try {
                 push({ level: "info", text: "looking for this wallet's sessions, then waiting for your wallet…" });
-                const { txHashes, recovered, cells, failed } = await recoverSessions(signer, everyDeployment);
+                const { txHashes, recovered, cells, failed, returned } = await recoverSessions(signer, everyDeployment);
                 txHashes.forEach((hash, i) =>
                   push({
                     level: "ok",
@@ -216,8 +222,11 @@ export default function SessionDemo() {
                     hash,
                   }),
                 );
+                if (returned) {
+                  push({ level: "info", text: `${returned} session(s) had already been returned to your wallet after their deadline` });
+                }
                 if (failed) push({ level: "err", text: `${failed} session(s) could not be swept; try again` });
-                if (!txHashes.length && !failed) push({ level: "info", text: "no sessions to recover" });
+                if (!txHashes.length && !failed && !returned) push({ level: "info", text: "no sessions to recover" });
               } catch (e) {
                 push(describeFailure(e));
               }
@@ -251,7 +260,10 @@ export default function SessionDemo() {
                   {isActive(session, now) ? (
                     <span className="ok">● active · expires in {remaining(session, now)}</span>
                   ) : (
-                    <span className="bad">○ expired · the owner should close it</span>
+                    <span className="bad">
+                      ○ expired · the owner should close it
+                      {session.onchain.deadline !== undefined && ", or it returns after the deadline below"}
+                    </span>
                   )}
                 </dd>
                 <dt>balance</dt>
@@ -276,6 +288,7 @@ export default function SessionDemo() {
                   {session.policy.scope.recipients?.join(", ") ?? "* (any recipient)"}
                   {session.onchain.recipientLockHash && <span className="dim"> · on-chain</span>}
                 </dd>
+                <DeadlineRow deadline={session.onchain.deadline} now={now} />
                 <dt>lock</dt>
                 <dd className="dim">{cells ? short(cells.lock.hash(), 10) : "…"}</dd>
               </dl>
@@ -364,7 +377,7 @@ function remaining(s: Session, now: Date): string {
   return `${m}m${sec.toString().padStart(2, "0")}s`;
 }
 
-type OpenOpts = { budget: bigint; minInterval: bigint };
+type OpenOpts = { budget: bigint; minInterval: bigint; deadline?: { at: Date } };
 
 function OpenForm({
   signer,
@@ -378,8 +391,14 @@ function OpenForm({
   const [budget, setBudget] = useState("400");
   const [interval, setInterval_] = useState("0");
   const [recipient, setRecipient] = useState("");
+  const [returnBy, setReturnBy] = useState<ReturnBy>("off");
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const expiresInMs = Number(minutes) * 60_000;
+  // Checked as openSession checks it, so the form never sends a deadline it refuses.
+  const intervalBlocks = /^\d+$/.test(interval.trim() || "0") ? BigInt(interval.trim() || "0") : -1n;
+  const deadlineProblem = returnByProblem(returnBy, expiresInMs, intervalBlocks);
+  const withDeadline = returnByMs(returnBy) !== undefined;
 
   return (
     <form
@@ -389,14 +408,17 @@ function OpenForm({
         setError(undefined);
         setBusy(true);
         try {
+          if (deadlineProblem) throw new Error(deadlineProblem);
           const to = recipient.trim();
+          const { expiresAt, deadline } = openWith(returnBy, Date.now(), expiresInMs);
           const draft = createSession({
-            expiresAt: new Date(Date.now() + Number(minutes) * 60_000),
+            expiresAt,
             scope: { maxPerTx: ccc.fixedPointFrom(max), ...(to && { recipients: [to] }) },
           });
           await onOpen(draft, {
             budget: ccc.fixedPointFrom(budget),
             minInterval: BigInt(interval || "0"),
+            ...(deadline && { deadline }),
           });
         } catch (e) {
           setError(e instanceof Error ? e.message : String(e));
@@ -410,9 +432,10 @@ function OpenForm({
         session open --budget {budget || "?"}CKB --max {max || "?"}CKB --expires {minutes || "?"}m
         {interval && interval !== "0" && ` --interval ${interval}`}
         {recipient.trim() && ` --allow ${short(recipient.trim())}`}
+        {withDeadline && ` --return-by ${returnBy}`}
       </Prompt>
       <label>
-        --budget (CKB put in the session cell; min 121, or 153 with --allow, which stays locked as the cell itself)
+        --budget (CKB put in the session cell; min {withDeadline ? "129, or 161" : "121, or 153"} with --allow, which stays locked as the cell itself)
         <div className="field">
           <input type="number" min="121" step="any" value={budget} onChange={(e) => setBudget(e.target.value)} />
         </div>
@@ -441,9 +464,31 @@ function OpenForm({
           <input placeholder="ckt1…" value={recipient} onChange={(e) => setRecipient(e.target.value)} spellCheck={false} />
         </div>
       </label>
+      <ReturnByPicker
+        value={returnBy}
+        onChange={setReturnBy}
+        disabled={busy}
+        allowed={(v) => (returnByMs(v) ?? Infinity) >= expiresInMs}
+      />
+      {withDeadline && (
+        <p className="hint">
+          # --return-by: a deadline written into the session lock ({ckb(DEADLINE_CELL_EXTRA)} more in the session cell).
+          After it, the session&apos;s funds can go back to your wallet without you or this browser; the key cell
+          (fees) does not, close the session for that. Needs --interval {DEADLINE_MIN_INTERVAL.toString()} or more.
+          {deadlineProblem && intervalBlocks >= 0n && intervalBlocks < DEADLINE_MIN_INTERVAL && (
+            <>
+              {" "}
+              <button type="button" className="link" onClick={() => setInterval_(DEADLINE_MIN_INTERVAL.toString())}>
+                set --interval {DEADLINE_MIN_INTERVAL.toString()}
+              </button>
+            </>
+          )}
+        </p>
+      )}
+      {deadlineProblem && <p className="bad">refused: {deadlineProblem}</p>}
       <p className="hint"># the wallet also funds a ~62–64 CKB key cell (sized to its lock) that pays the session&apos;s fees; it comes back on close, but not on a recovery.</p>
       {error && <p className="bad">error: {error}</p>}
-      <button type="submit" disabled={!signer || busy}>
+      <button type="submit" disabled={!signer || busy || Boolean(deadlineProblem)}>
         {!signer ? "connect a wallet first" : busy ? "waiting for wallet…" : "open session (1 signature) ⏎"}
       </button>
     </form>
@@ -494,12 +539,16 @@ function SendForm({ session, onSend }: { session: Session; onSend: (to: string, 
 
 /** Device-loss recovery: shown when this browser has no session but a wallet is connected. */
 function RecoverPanel({ signer, onRecover }: { signer: ccc.Signer; onRecover: () => Promise<void> }) {
-  const [found, setFound] = useState<{ cells: number; total: bigint }>();
+  const [found, setFound] = useState<{ cells: number; total: bigint; deadlines: bigint[] }>();
   const [busy, setBusy] = useState(false);
 
   const scan = useCallback(async () => {
     const cells = await findOwnedSessionCells(signer, everyDeployment);
-    setFound({ cells: cells.length, total: cells.reduce((s, c) => s + c.cellOutput.capacity, 0n) });
+    const deadlines = cells.flatMap((c) => {
+      const d = decodeSessionArgs(c.cellOutput.lock.args)?.deadline;
+      return d ? [d.since] : [];
+    });
+    setFound({ cells: cells.length, total: cells.reduce((s, c) => s + c.cellOutput.capacity, 0n), deadlines });
   }, [signer]);
 
   useEffect(() => {
@@ -517,6 +566,7 @@ function RecoverPanel({ signer, onRecover }: { signer: ccc.Signer; onRecover: ()
         back, no session key needed: one signature (one per session if a cell was spent meanwhile). Key
         cells stay with their keys.
       </p>
+      {found.deadlines.length > 0 && <p className="hint"># {describeDeadlines(found.deadlines)}</p>}
       <button
         className="danger"
         disabled={busy}
@@ -533,5 +583,29 @@ function RecoverPanel({ signer, onRecover }: { signer: ccc.Signer; onRecover: ()
         {busy ? "waiting for wallet…" : `recover ${ckb(found.total)} ⏎`}
       </button>
     </section>
+  );
+}
+
+/** "N of them have a return-by deadline: …", for the recover panel. */
+function describeDeadlines(sinces: bigint[]): string {
+  const times = sinces.flatMap((s) => {
+    const d = deadlineOf(s);
+    return d && "timestamp" in d ? [d.timestamp] : [];
+  });
+  const blocks = sinces.flatMap((s) => {
+    const d = deadlineOf(s);
+    return d && "block" in d ? [d.block] : [];
+  });
+  const parts: string[] = [];
+  if (times.length) {
+    const first = times.reduce((a, b) => (b < a ? b : a));
+    parts.push(`earliest ${formatWhen(first)}${first.getTime() <= Date.now() ? " (passed)" : ""}`);
+  }
+  if (blocks.length) parts.push(`earliest block ${blocks.reduce((a, b) => (b < a ? b : a)).toLocaleString("en-US")}`);
+  const malformed = sinces.length - times.length - blocks.length;
+  if (malformed) parts.push(`${malformed} malformed (no return path)`);
+  return (
+    `${sinces.length} of these cell(s) carry a return-by deadline (${parts.join(", ")}): after it anyone can send ` +
+    "them back to this wallet without a signature; recovering now does the same sooner"
   );
 }

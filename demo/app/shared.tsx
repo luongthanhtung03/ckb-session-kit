@@ -9,6 +9,7 @@ import {
   type Session,
   type SessionStore,
 } from "ckb-session-kit";
+import { RETURN_BY, returnByMs, showDeadline, type ReturnBy } from "./deadline";
 
 export const explorerTx = (h: string) => `https://testnet.explorer.nervos.org/transaction/${h}`;
 export const explorerAddr = (a: string) => `https://testnet.explorer.nervos.org/address/${a}`;
@@ -224,5 +225,78 @@ export function Footer() {
       <span>MIT · built during CKBuilder</span>
       <a href="https://github.com/luongthanhtung03/ckb-session-kit">github.com/luongthanhtung03/ckb-session-kit</a>
     </footer>
+  );
+}
+
+/**
+ * The "return funds by" choice where a session is opened. `allowed` greys out
+ * a choice `openSession` would refuse (see deadline.ts), so none is offered.
+ */
+export function ReturnByPicker({
+  value,
+  onChange,
+  disabled,
+  allowed = () => true,
+}: {
+  value: ReturnBy;
+  onChange: (v: ReturnBy) => void;
+  disabled?: boolean;
+  allowed?: (v: ReturnBy) => boolean;
+}) {
+  return (
+    <dl>
+      <dt>return by</dt>
+      <dd>
+        {RETURN_BY.map((r, i) => (
+          <span key={r.id}>
+            {i > 0 && " · "}
+            {value === r.id ? (
+              <span className="ok" aria-current="true">{r.label}</span>
+            ) : (
+              <button
+                type="button"
+                className="link"
+                disabled={disabled || !allowed(r.id)}
+                title={allowed(r.id) ? undefined : "before the session expires"}
+                onClick={() => onChange(r.id)}
+              >
+                {r.label}
+              </button>
+            )}
+          </span>
+        ))}
+        <span className="dim">
+          {returnByMs(value) === undefined
+            ? " · funds stay in the session until you close or recover it"
+            : " · after this, anyone (a keeper) can send the session's funds back to your wallet, no signature"}
+        </span>
+      </dd>
+    </dl>
+  );
+}
+
+/** A session status row for its deadline, if it has one. */
+export function DeadlineRow({ deadline, now }: { deadline?: bigint; now: Date }) {
+  if (deadline === undefined) return null;
+  const d = showDeadline(deadline, now);
+  return (
+    <>
+      <dt>return by</dt>
+      <dd>
+        {d.kind === "malformed" ? (
+          <span className="bad">{d.text}</span>
+        ) : d.kind === "time" && d.passed ? (
+          <>
+            <span className="warn">{d.text}</span>
+            <span className="dim"> · passed: anyone can now return the funds to your wallet (once the chain&apos;s clock, a few minutes behind, passes it too)</span>
+          </>
+        ) : (
+          <>
+            <span className="ok">{d.text}</span>
+            <span className="dim"> · funds return to your wallet after this · on-chain</span>
+          </>
+        )}
+      </dd>
+    </>
   );
 }
