@@ -5,6 +5,7 @@ import {
   existingSessionLockScript,
   relativeBlocksSince,
   sessionLockCellDep,
+  sessionLockScript,
   type SessionArgs,
   type SessionLockDeployment,
 } from "./lock.js";
@@ -15,6 +16,7 @@ import {
   cachedCells,
   type CachedCells,
   checkSigningLock,
+  checkedDeadlineSince,
   type SigningLockOptions,
   type SessionWarning,
   isAnyoneCanPay,
@@ -34,7 +36,7 @@ import {
   withoutDeadCached,
   withinU128,
 } from "./onchain.js";
-import { assertCurrentDeployment, deadlineLengthsParse } from "./deployment.js";
+import { assertCurrentDeployment, assertDeadlineCapable, deadlineLengthsParse } from "./deployment.js";
 import { SessionPolicyError } from "./session.js";
 import { confirmationFault, minConfirmationsFrom, type ConfirmationFault } from "./confirmations.js";
 
@@ -76,7 +78,7 @@ export interface Subscription {
    * The deadline in the subscription's args (raw absolute since), for a
    * subscription whose cell carries one (120- or 168-byte args): after it anyone
    * may return the cells to the subscriber, which ends access. `openSubscription`
-   * does not write one (an open design decision); `verifySubscription` reads it.
+   * writes one when asked (its `deadline` option); `verifySubscription` reads it.
    */
   deadline?: bigint;
 }
@@ -84,22 +86,23 @@ export interface Subscription {
 const tokenOf = (sub: Subscription): ccc.Script | undefined => sub.token && ccc.Script.from(sub.token.type);
 
 export function subscriptionLock(deployment: SessionLockDeployment, sub: Subscription): ccc.Script {
+  // The lock of a subscription that exists: a deadline here was read from a live
+  // cell's args, or written by `openSubscription` after `assertDeadlineCapable`.
+  return existingSessionLockScript(deployment, subscriptionParams(sub), sub.deadline);
+}
+
+/** The session-lock params of a subscription's terms, without its deadline. */
+function subscriptionParams(sub: Subscription) {
   const token = tokenOf(sub);
-  // The lock of a subscription that exists (or is opened without a deadline):
-  // a deadline here was read from a live cell's args, never chosen.
-  return existingSessionLockScript(
-    deployment,
-    {
-      ownerLockHash: sub.subscriberLockHash,
-      sessionLockHash: sub.chargerLockHash,
-      // In a token subscription no CKB may leave: the charger pays the fee from its own cell.
-      maxPerTx: token ? 0n : sub.price,
-      minInterval: sub.periodBlocks,
-      ...(token && { token: { typeHash: token.hash(), maxPerTx: sub.price } }),
-      recipientLockHash: sub.payToLockHash,
-    },
-    sub.deadline,
-  );
+  return {
+    ownerLockHash: sub.subscriberLockHash,
+    sessionLockHash: sub.chargerLockHash,
+    // In a token subscription no CKB may leave: the charger pays the fee from its own cell.
+    maxPerTx: token ? 0n : sub.price,
+    minInterval: sub.periodBlocks,
+    ...(token && { token: { typeHash: token.hash(), maxPerTx: sub.price } }),
+    recipientLockHash: sub.payToLockHash,
+  };
 }
 
 /** Throws unless the three roles and the numbers make a subscription the lock can enforce as meant. */
@@ -409,6 +412,23 @@ const NO_TOKEN_TARGET = "payTo has no cell of this token to top up: create one (
  * tops up `payTo`'s cell of the token. `payTo` must then be anyone-can-pay and
  * already hold a cell of the token: no CKB may leave a token subscription, so a
  * charge cannot pay for a new token cell.
+ *
+ * With `deadline` (docs/design/deadline-revoke.md), the subscription's args
+ * carry a deadline (120 bytes, or 168 with a token): after it anyone, a keeper
+ * included, with no signature, may send the subscription's cells back to the
+ * subscriber (`revokeExpired`), which ends access as a cancel does. Charges and
+ * a cancel work as without one until then, and charges still until a return
+ * commits. `{ at }` is a timestamp deadline (in seconds), `{ block }` a block
+ * number. The same checks as `openSession`'s `deadline`, with `periodBlocks`
+ * as the rate limit and no `expiresAt` (a subscription has none, so
+ * `"expiresAt"` is refused): refused with a `SessionPolicyError` before
+ * anything is signed for a deadline in the past or out of range, or a
+ * `periodBlocks` under `DEADLINE_MIN_INTERVAL` (reason "deadline-terms"), and
+ * for any deployment `assertDeadlineCapable` does not pass (reason
+ * "deadline-unsupported"). The deadline adds 8 bytes to the cell: its own size
+ * is 161 CKB (290 with a token). The returned `Subscription` carries it as
+ * `deadline` (the raw since), which every other call needs to find the cell.
+ * Off unless asked.
  */
 export async function openSubscription(
   subscriber: ccc.Signer,
@@ -422,6 +442,8 @@ export async function openSubscription(
     budget?: bigint;
     /** A token subscription: the plain xUDT it is paid in, and the units put in the cell (beyond the first price). */
     token?: { type: ccc.ScriptLike; amount: bigint };
+    /** After this, anyone may return the subscription's cells to the subscriber (see above). Off by default. */
+    deadline?: { at: Date } | { block: bigint };
     account?: string;
     beforeSend?: (sub: Subscription) => Promise<void>;
     /** Let an unreviewed charger lock through, with a warning (`allowUnreviewedOwnerLock` covers the subscriber's own lock only). */
@@ -442,6 +464,11 @@ export async function openSubscription(
   } else if (opts.budget === undefined) {
     throw new SessionBalanceError("budget is required: the shannons the subscription cell holds");
   }
+  // The period is the rate limit a leaked charger key works against after the deadline (design, "T6 in detail").
+  const deadline =
+    opts.deadline === undefined
+      ? undefined
+      : await checkedDeadlineSince(opts.deadline, { minInterval: opts.periodBlocks, intervalName: "periodBlocks" }, client);
   const subscriberLock = (await subscriber.getRecommendedAddressObj()).script;
   await assertSigningLock(subscriberLock, client, opts);
   await warnOwnerLockBuild(subscriberLock, client, opts.onWarning);
@@ -462,6 +489,7 @@ export async function openSubscription(
     price: opts.price,
     periodBlocks: opts.periodBlocks,
     ...(token && { token: { type: { codeHash: token.codeHash, hashType: token.hashType, args: token.args } } }),
+    ...(deadline !== undefined && { deadline }),
   };
   assertTerms(sub);
   const acp = await isAnyoneCanPay(payToLock, client);
@@ -480,7 +508,10 @@ export async function openSubscription(
   // Not a legacy lock (the 8 Oct code lacks errors 16-18, review M5), and its code
   // is live on this network (audit round 2, 31 Oct).
   await assertCurrentDeployment(client, deployment);
-  const lock = subscriptionLock(deployment, sub);
+  // Deadline-length args only under a binary known to have the return path: any
+  // other refuses them even in owner mode, freezing the cell (design, T19).
+  const capable = deadline !== undefined ? await assertDeadlineCapable(client, deployment) : undefined;
+  const lock = capable && deadline !== undefined ? sessionLockScript(deployment, { ...subscriptionParams(sub), deadline: { since: deadline, capable } }) : subscriptionLock(deployment, sub);
   // Two live cells under the same lock are one group with two rate-limited cells:
   // two charges per period (review M1).
   if ((await subscriptionCells(client, lock, token)).length) {

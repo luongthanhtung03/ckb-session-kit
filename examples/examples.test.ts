@@ -186,6 +186,8 @@ describe("examples/keeper.ts", () => {
     vi.spyOn(client, "findCellsPaged").mockResolvedValue({ cells: [cell], lastCursor: "0x01" });
     vi.spyOn(client, "getTip").mockResolvedValue(100n);
     vi.spyOn(client, "getTransaction").mockResolvedValue(undefined);
+    // Nor any transaction in the lock's history (where an opening would name the owner).
+    vi.spyOn(client, "findTransactionsByLock").mockImplementation(async function* () {} as never);
     const log: string[] = [];
     expect(await keepOnce(client, dep, undefined, (l) => log.push(l))).toEqual([]);
     expect(log.join("\n")).toMatch(/owner's lock script was not found/);

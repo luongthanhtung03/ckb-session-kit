@@ -354,10 +354,12 @@ interface ExpiredSearch {
  *
  * The owner's full lock is needed for the return's output, and the args hold
  * only its hash. With `ownerLock` given it is that; otherwise it is looked for
- * among the inputs of the transactions that created the cells (the owner funded
- * the session, so one of them is under the owner's lock). Sessions where it is
- * not found are still listed, without `ownerLock`: only the owner can sweep
- * those.
+ * among the inputs of the transactions that created the cells, then of the
+ * lock's oldest few transactions (the owner funded the session or the
+ * subscription in the first of them, so one input is under the owner's lock;
+ * a cell left by a key spend or a charge is not created by the owner).
+ * Sessions where it is not found are still listed, without `ownerLock`: only
+ * the owner can sweep those.
  */
 export async function findExpiredSessions(
   client: ccc.Client,
@@ -454,7 +456,7 @@ async function expiredOf(client: ccc.Client, cells: ccc.Cell[], ownerLock: ccc.S
     if (!state.reached) continue;
     let owner = preimages.get(e.args.ownerLockHash);
     if (!owner) {
-      owner = await ownerLockPreimage(client, e.cells, e.args.ownerLockHash);
+      owner = await ownerLockPreimage(client, e.lock, e.cells, e.args.ownerLockHash);
       if (owner) preimages.set(e.args.ownerLockHash, owner);
     }
     out.push({ lock: e.lock, ...(owner && { ownerLock: owner }), cells: e.cells, deadline: state });
@@ -462,14 +464,52 @@ async function expiredOf(client: ccc.Client, cells: ccc.Cell[], ownerLock: ccc.S
   return out;
 }
 
-/** The lock whose hash is `hash`, found among the inputs of the transactions that created `cells`. */
-async function ownerLockPreimage(client: ccc.Client, cells: ccc.Cell[], hash: ccc.Hex): Promise<ccc.Script | undefined> {
-  for (const cell of cells) {
-    const inputs = (await client.getTransaction(cell.outPoint.txHash))?.transaction.inputs ?? [];
+/**
+ * The most of a lock's oldest transactions `ownerLockPreimage` reads when the
+ * cells' own creating transactions do not name the owner: the opening is the
+ * first, unless someone created cells under the lock before it.
+ */
+const OPENING_SCAN = 4;
+
+/**
+ * The lock whose hash is `hash`, found among the inputs of the transactions that
+ * created `cells`, else of the oldest transactions under `lock` (at most
+ * `OPENING_SCAN`): a cell a key spend or a charge made has only the key's or the
+ * charger's input beside the lock's own, while the opening spent the owner's
+ * cells. A subscription charged even once is found only that way.
+ */
+async function ownerLockPreimage(client: ccc.Client, lock: ccc.Script, cells: ccc.Cell[], hash: ccc.Hex): Promise<ccc.Script | undefined> {
+  const among = async (txHash: ccc.Hex) => {
+    const inputs = (await client.getTransaction(txHash))?.transaction.inputs ?? [];
     for (const i of inputs.slice(0, 32)) {
       const spent = await client.getCell(i.previousOutput);
       if (spent?.cellOutput.lock.hash() === hash) return spent.cellOutput.lock;
     }
+    return undefined;
+  };
+  const seen = new Set<ccc.Hex>();
+  for (const cell of cells) {
+    if (seen.has(cell.outPoint.txHash)) continue;
+    seen.add(cell.outPoint.txHash);
+    const found = await among(cell.outPoint.txHash);
+    if (found) return found;
+  }
+  // A node that cannot list the lock's history leaves the owner unknown, as before.
+  const oldest: ccc.Hex[] = [];
+  try {
+    let read = 0;
+    for await (const t of client.findTransactionsByLock(lock, null, true, "asc", OPENING_SCAN)) {
+      if (++read > OPENING_SCAN) break;
+      if (t.cells.some((c) => !c.isInput)) oldest.push(t.txHash);
+    }
+  } catch {
+    return undefined;
+  }
+  for (const txHash of oldest) {
+    if (seen.has(txHash)) continue;
+    seen.add(txHash);
+    const found = await among(txHash);
+    if (found) return found;
   }
   return undefined;
 }
