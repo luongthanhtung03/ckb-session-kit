@@ -3,6 +3,21 @@
 This project follows [semantic versioning](https://semver.org/). The session lock is
 deployed on CKB **testnet only**; there is no mainnet deployment yet.
 
+## Unreleased
+
+### Fixed
+- Demo, CKB Place: the board reader (`demo/app/place/chain.ts`) follows chain
+  reorganisations. Blocks at least `REORG_DEPTH` (12) below the tip are kept as
+  confirmed; the blocks above are listed again on every poll, so a placement
+  from an orphaned block leaves the board, and one re-included at another height
+  is ordered by its new (block, position in block). Before, every transaction
+  read was kept for good at the position first seen, until a reload. Verdicts on
+  the recent transactions are cached, so a poll fetches only new ones. The
+  library is unchanged: `src/place.ts` exports no scanner, and `applyPlacements`
+  orders whatever it is given.
+  Confirmed only up to the lower of the node's and the indexer's tip
+  (`get_indexer_tip`), so a lagging indexer never makes the reader skip a block.
+
 ## 2.7.1 (2026-12-17)
 
 ### Fixed
