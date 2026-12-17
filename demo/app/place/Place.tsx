@@ -31,6 +31,7 @@ import {
   explorerTx,
   Footer,
   FUNDING_UNSURE,
+  inBackground,
   Log,
   Nav,
   neverSent,
@@ -159,8 +160,9 @@ export default function Place() {
   }, [client, session]);
 
   useEffect(() => {
-    refreshCells();
-    const t = setInterval(refreshCells, POLL_MS);
+    const poll = () => inBackground(refreshCells);
+    poll();
+    const t = setInterval(poll, POLL_MS);
     return () => clearInterval(t);
   }, [refreshCells]);
 
@@ -181,7 +183,7 @@ export default function Place() {
       done = true;
       if (state === "committed") {
         // The new cells too, so the rate limit's countdown starts from them, not the spent ones.
-        await Promise.all([sync(), refreshCells().catch(() => undefined)]);
+        await Promise.all([sync(), inBackground(refreshCells)]);
         setPending(undefined);
         setSent((s) => (s?.hash === pending ? undefined : s));
         push({ level: "info", text: `confirmed ${short(pending)}` });
@@ -194,7 +196,7 @@ export default function Place() {
           setDrafts((ds) => [...lost.pixels.filter((p) => !ds.some((d) => d.x === p.x && d.y === p.y)), ...ds].slice(0, PLACE.maxPixels));
         }
         push({ level: "err", text: `${short(pending)} never committed; its pixels are back in your batch, commit again` });
-        refreshCells();
+        inBackground(refreshCells);
       }
     }, 4000);
     return () => {

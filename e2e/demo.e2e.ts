@@ -96,3 +96,33 @@ test("/tokens offers a return-by deadline, off by default, with the rate limit i
   await returnBy.getByRole("button", { name: "off" }).click();
   await expect(command).not.toContainText("--return-by");
 });
+
+// The pages poll the chain on their own every 10 s. A node that drops for a moment is not
+// an uncaught error: what was last shown stays, and the next poll after it picks up again.
+for (const path of ["/read", "/tokens", "/listen"]) {
+  test(`${path} keeps its last state when the RPC drops, and recovers`, async ({ page, pageErrors }) => {
+    const isPoll = (r: { postData(): string | null }) => r.postData()?.includes('"get_cells"') ?? false;
+    await page.goto(path);
+    const earned = page.locator("dt", { hasText: "creator" }).locator("+ dd .ok");
+    await expect(earned).toHaveText(/\d/);
+    const before = await earned.innerText();
+
+    const nodes = /^https:\/\/testnet\.ckb(app)?\.dev\//;
+    await page.route(nodes, (r) => r.abort("connectionfailed"));
+    // Two polls of the balance fail, so the second one shows the first did not stop them.
+    for (let i = 0; i < 2; i++) await page.waitForEvent("requestfailed", { predicate: isPoll, timeout: 30_000 });
+    await page.waitForTimeout(1000);
+    await expect(earned).toHaveText(before);
+
+    await page.unroute(nodes);
+    const answer = await page.waitForResponse((r) => isPoll(r.request()) && r.ok(), { timeout: 30_000 });
+    expect((await answer.json()).result.objects).toBeDefined();
+    await expect(page.getByText(/^testnet #[\d,]+$/)).toBeVisible();
+    await expect(earned).toHaveText(/\d/);
+
+    // The browser's own line for each request this test failed is expected; nothing else is.
+    const ours = pageErrors.filter((e) => !/Failed to load resource: net::ERR_CONNECTION_FAILED/.test(e));
+    pageErrors.length = 0;
+    expect(ours, "errors during the outage").toEqual([]);
+  });
+}

@@ -25,6 +25,7 @@ import {
   explorerTx,
   Footer,
   FUNDING_UNSURE,
+  inBackground,
   Log,
   Nav,
   neverSent,
@@ -206,8 +207,9 @@ export default function PayPerMinute() {
   }, [client, session]);
 
   useEffect(() => {
-    refresh();
-    const t = setInterval(refresh, 10_000);
+    const poll = () => inBackground(refresh);
+    poll();
+    const t = setInterval(poll, 10_000);
     return () => clearInterval(t);
   }, [refresh]);
 
@@ -229,7 +231,7 @@ export default function PayPerMinute() {
         keepPaid(dropPaid(paidRef.current, pending));
         stop(`${short(pending)} never committed; nothing was paid`);
       }
-      refresh();
+      inBackground(refresh);
     }, 3000);
     return () => {
       done = true;

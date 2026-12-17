@@ -29,6 +29,7 @@ import {
   explorerTx,
   Footer,
   FUNDING_UNSURE,
+  inBackground,
   Log,
   Nav,
   neverSent,
@@ -214,8 +215,9 @@ export default function PayPerReadTokens() {
   }, [client, session, token, ownerLock]);
 
   useEffect(() => {
-    refresh();
-    const t = setInterval(refresh, 10_000);
+    const poll = () => inBackground(refresh);
+    poll();
+    const t = setInterval(poll, 10_000);
     return () => clearInterval(t);
   }, [refresh]);
 
@@ -230,7 +232,7 @@ export default function PayPerReadTokens() {
       if (state === "waiting" || done) return;
       done = true;
       // The new cells first, so the rate limit's countdown starts from them, not the spent ones.
-      if (state === "committed") await refresh().catch(() => undefined);
+      if (state === "committed") await inBackground(refresh);
       setPending((p) => (p === pending ? undefined : p));
       if (state === "committed") {
         push({ level: "info", text: `confirmed ${short(pending)}` });
@@ -244,7 +246,7 @@ export default function PayPerReadTokens() {
             : `${short(pending)} never committed; nothing was spent, try again`,
         });
       }
-      refresh();
+      inBackground(refresh);
     }, 4000);
     return () => {
       done = true;

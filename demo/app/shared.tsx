@@ -71,6 +71,19 @@ export async function paymentState(
   return Date.now() - since > DROP_AFTER_MS ? "dropped" : "waiting";
 }
 
+/**
+ * Runs a refresh the page does on its own (a poll, or after a transaction). When
+ * the node cannot be reached the page keeps what it last showed and the next poll
+ * tries again; the title bar says the node is down. Never for something the user
+ * asked for: that failure goes to the log.
+ */
+export function inBackground(refresh: () => Promise<unknown>): Promise<void> {
+  return refresh().then(
+    () => undefined,
+    (e) => console.warn("refresh failed, the next poll tries again:", e),
+  );
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** The server's answers that can still change: the payment is not committed (or not seen) yet. */

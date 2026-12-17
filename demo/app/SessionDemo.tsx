@@ -30,6 +30,7 @@ import {
   explorerTx,
   Footer,
   FUNDING_UNSURE,
+  inBackground,
   Log,
   Nav,
   neverSent,
@@ -109,8 +110,9 @@ export default function SessionDemo() {
 
   // Poll: balances change as transactions confirm.
   useEffect(() => {
-    refresh();
-    const t = setInterval(refresh, 10_000);
+    const poll = () => inBackground(refresh);
+    poll();
+    const t = setInterval(poll, 10_000);
     return () => clearInterval(t);
   }, [refresh]);
 
@@ -124,14 +126,14 @@ export default function SessionDemo() {
       if (state === "waiting" || done) return;
       done = true;
       // The new cells first, so the rate limit's countdown starts from them, not the spent ones.
-      if (state === "committed") await refresh().catch(() => undefined);
+      if (state === "committed") await inBackground(refresh);
       setPending(undefined);
       push(
         state === "committed"
           ? { level: "info", text: `confirmed ${short(pending)}` }
           : { level: "err", text: `${short(pending)} never committed; nothing was spent` },
       );
-      refresh();
+      inBackground(refresh);
     }, 5000);
     return () => {
       done = true;
@@ -278,7 +280,7 @@ export default function SessionDemo() {
                 <dd>
                   <span className="ok">{cells ? ckb(cells.balance) : "…"}</span>
                   <span className="dim"> in {cells?.sessionCells.length ?? "…"} session cell(s)</span>{" "}
-                  <button className="link" onClick={refresh}>
+                  <button className="link" onClick={() => refresh().catch((e) => push(describeFailure(e)))}>
                     refresh
                   </button>
                 </dd>
@@ -331,7 +333,7 @@ export default function SessionDemo() {
                   }
                   push(describeFailure(e));
                 }
-                refresh();
+                inBackground(refresh);
               }}
             />
 
