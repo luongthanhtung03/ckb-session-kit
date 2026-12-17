@@ -485,6 +485,13 @@ Error codes are from `enum Error` in `main.rs`. Each test name is in
   (`0x93a54879…4b4e`): refused by the node as `Immature`; `revokeExpired` sent
   nothing (`notYet`)
   ([log](evidence/2026-12-17-smoke-subscription-deadline.log), step 3).
+- **Through the demo pages (testnet, 17 Dec).** /read, /place and /subscribe,
+  each opened with a 1 h deadline by a test wallet in a real browser: one
+  payment on /read and /place after the 24-block wait, then a close by the
+  owner; a cancel on /subscribe. All before D, so this shows sessions with a
+  deadline spend and close as usual, not a return
+  ([log](evidence/2026-12-17-live-demo-deadline.log); `npm run e2e:live-wallet`,
+  opt-in, see `e2e/live-wallet/playwright.config.ts`).
 - **CKB-VM and library tests** ([`test/subscription-deadline.test.ts`](../test/subscription-deadline.test.ts),
   every transaction the library builds run through the deployed binary): "a
   charge before the deadline: the price to payTo, the change under the same

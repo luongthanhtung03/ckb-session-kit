@@ -3,6 +3,30 @@
 This project follows [semantic versioning](https://semver.org/). The session lock is
 deployed on CKB **testnet only**; there is no mainnet deployment yet.
 
+## Unreleased
+
+Demo, docs, tests and scripts only: the library and the session lock are
+unchanged since 2.8.0.
+
+### Added
+- `npm run e2e:live-wallet`: opt-in checks that drive /read, /place and
+  /subscribe on testnet with a test wallet, deadline and countdown included
+  (docs/evidence/2026-12-17-live-demo-deadline.log).
+- docs/SECURITY-EVIDENCE.md covers the deadline return, the keeper and
+  subscription deadlines.
+
+### Fixed
+- Demo: the rate-limit countdown did not show after an open or a payment, and
+  the pay button stayed enabled. A cell is listed before its transaction has a
+  block, and the page kept that first empty answer; it now asks again until the
+  block is known.
+- `npm run evidence` failed on 2.8.0: it took returns that lost a race for
+  missing transactions, and did not know the 14 Oct lock as a legacy one.
+- README and the security evidence described the previous lock binary (size,
+  cycles, data hash); they describe the deployed one.
+- The fuzz test comparing the old and new lock compared the new one with itself
+  since the 8 Dec deploy. It runs the 2.6.0 binary again; both agree.
+
 ## 2.8.0 (2026-12-17)
 
 ### Added
