@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import ts from "typescript";
+import { ccc } from "@ckb-ccc/core";
 import { describe, expect, it } from "vitest";
 
 // Every name src/index.ts exports must appear in docs/API.md in backticks.
@@ -200,4 +201,52 @@ describe("TypeScript examples", () => {
     }
     expect(errors).toEqual([]);
   }, 60_000);
+});
+
+// ---------------------------------------------------------------------------
+// The deployed session lock's figures in the README and the security evidence,
+// against deployment/testnet.json (and the binary itself, where it is built),
+// so a redeploy cannot leave the old code hash or size quoted as current.
+
+describe("deployed lock figures", () => {
+  const record = JSON.parse(readFileSync("deployment/testnet.json", "utf8"));
+  const code: string = record.codeHash;
+  const short = `${code.slice(0, 10)}…${code.slice(-6)}`; // 0x900767d9…45652b
+  const bytes = `${Number(record.binaryBytes).toLocaleString("en-US")} bytes`;
+  const readme = read("README.md");
+  const evidence = read("docs/SECURITY-EVIDENCE.md");
+
+  it("binaryBytes is the size of the deployed binary, where it is built", () => {
+    const binary = "contracts/session-lock/target/riscv64imac-unknown-none-elf/release/session-lock";
+    if (!existsSync(binary)) return;
+    const data = readFileSync(binary);
+    if (ccc.hashCkb(data) !== code) return; // another build (e.g. a host build in CI): not the deployed one
+    expect(data.length).toBe(record.binaryBytes);
+  });
+
+  it("README names the deployed code hash and size where it says what is deployed", () => {
+    const deployed = readme.match(/^Deployed on testnet[^\n]*\n[^\n]*/m)?.[0] ?? "";
+    expect(deployed).toContain(short);
+    expect(deployed).toContain(bytes);
+    // the script's size in the description of the lock
+    expect(readme).toMatch(new RegExp(`cryptography: \\*\\*${bytes}`));
+  });
+
+  it("the security evidence's contract version is the deployed one", () => {
+    const section = evidence.split("## 1. The contract version tested")[1].split("\n## ")[0];
+    expect(section).toMatch(new RegExp("\\| Code hash \\| `" + code + "`"));
+    expect(section).toMatch(new RegExp("\\| Deploy cell \\| [^\\n]*" + record.cellDep.outPoint.txHash.slice(2) + "[^\\n]*" + bytes));
+  });
+
+  it("every evidence log is linked from the docs, the deadline ones from the security evidence", () => {
+    const docs = mdFiles.map(read).join("\n");
+    for (const log of readdirSync("docs/evidence").filter((f) => f.endsWith(".log"))) expect(docs, log).toContain(log);
+    for (const log of readdirSync("docs/evidence").filter((f) => /^2026-12-.*deadline|keeper/.test(f))) expect(evidence, log).toContain(log);
+  });
+
+  it("nothing shipped is still called unreleased", () => {
+    for (const file of ["README.md", ...mdFiles.filter((f) => f.startsWith("docs/") && !f.startsWith("docs/design/"))]) {
+      expect(read(file), file).not.toMatch(/\(unreleased\b|\bUnreleased\b/);
+    }
+  });
 });
