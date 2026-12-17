@@ -7,26 +7,35 @@ It answers the request in
 [CKBuilder-projects#47](https://github.com/Nervos-Community-Catalyst/CKBuilder-projects/issues/47).
 
 Every transaction hash below was checked against public testnet with read-only
-RPC (`get_transaction`) on 28 Oct 2026: each is committed, and each that touches
-a session-lock cell runs the deployment named next to it. `npm run evidence`
-repeats that check from the raw logs in [`evidence/`](evidence/).
+RPC (`get_transaction`) on 28 Oct 2026, and again on 17 Dec 2026 with the
+deadline runs added: each is committed (or, where a log says so, lost a race
+and is not), and each that touches a session-lock cell runs the deployment that
+was testnet's newest at its block. `npm run evidence` repeats that check from
+the raw logs in [`evidence/`](evidence/), re-checks every deadline return
+against the return rules from the chain's own data, and compares every cycle
+count a log claims with the node's (section 6).
 
 Labels used below:
 
-- **testnet, current**: refused or accepted by public testnet, on the current deployment.
-- **testnet, legacy only**: shown on an earlier deployment, not repeated on the current one.
+- **testnet, current**: refused or accepted by public testnet, on the current deployment (`0x9007…`, since 8 Dec 2026).
+- **testnet, 14 Oct deployment**: refused or accepted by public testnet on `0xab41…`, testnet's deployment from 14 Oct to 8 Dec 2026 (now the newest legacy one). Not repeated on `0x9007…`, but `test/session-lock.test.ts` runs the same cases with the same expected codes on both binaries in CKB-VM, and both pass (section 1).
+- **testnet, legacy only**: shown on an earlier deployment, not repeated since.
 - **CKB-VM only**: covered by the CKB-VM tests (the same binary, run in ckb-debugger against mocked transactions), never sent to testnet.
 
 ## 1. The contract version tested
 
 | | |
 |---|---|
-| Code hash | `0xab419466529ea479590d4be7b23580ce2ddc640ba902735c9ad9a22dc64c08ce` (`hash_type: data2`) |
-| Deploy cell | [`0xf3098bdb…77f2`](https://testnet.explorer.nervos.org/transaction/0xf3098bdb9a7bb1c500990be0f1159b7e66f507fef6b7a4f904046024284877f2) index 0, block 22,736,207, 14 Oct 2026 05:31 UTC. Live; `get_live_cell` data hash equals the code hash; 7,656 bytes |
-| Record | [`deployment/testnet.json`](../deployment/testnet.json) |
-| Source | [`contracts/session-lock/src/main.rs`](../contracts/session-lock/src/main.rs), last changed in commit `ba1fa58` (14 Oct 2026); deployment recorded in `46c71dc`. The file is unchanged from `ba1fa58` to the commit this report ships in |
-| Build | rustc 1.99.0, host `x86_64-pc-windows-gnu`, pinned in [`rust-toolchain.toml`](../contracts/session-lock/rust-toolchain.toml). sha256 of the binary `b08c5bfc4072440d72ea309f77af1418686ca03446558ba8c112bfe70ed09429` |
-| CKB-VM tests | [`test/session-lock.test.ts`](../test/session-lock.test.ts), 144 tests, all passing on 2 Nov 2026 against the binary above (116 on 28 Oct, 2 audit tests on 30 Oct, 23 aggregate-outflow tests and 3 look-alike token tests on 2 Nov) |
+| Code hash | `0x900767d9985bf164ddf4c923fa5adcb34e410505595a6a851e76c05cde45652b` (`hash_type: data2`) |
+| Deploy cell | [`0x33675bda…5360`](https://testnet.explorer.nervos.org/transaction/0x33675bdaab6590e3b6ca071c0bfc35e301850fbcfbc5792fbe74ce0859f35360) index 0, block 23,320,047, 8 Dec 2026. Live; `get_live_cell` data hash equals the code hash; 9,448 bytes (`npm run evidence`, 17 Dec 2026) |
+| Record | [`deployment/testnet.json`](../deployment/testnet.json) (`binaryBytes` 9448) |
+| Source | [`contracts/session-lock/src/main.rs`](../contracts/session-lock/src/main.rs), last changed in commit `ab00386` (7 Dec 2026, the deadline return path); deployment recorded in `90d12f3` (8 Dec). The file is unchanged from `ab00386` to the commit this report ships in |
+| Build | rustc 1.99.0, host `x86_64-pc-windows-gnu`, pinned in [`rust-toolchain.toml`](../contracts/session-lock/rust-toolchain.toml). sha256 of the binary `a0f4805665f2b9346548bd7d10d863f9db940f0e192c328489e785e7796aa35c` (`npm run check:lock-hash`, 17 Dec 2026) |
+| CKB-VM tests | On 17 Dec 2026, against the binary above: [`test/session-lock.test.ts`](../test/session-lock.test.ts) 580 passing (its rule-by-rule suite on the pre-deadline args lengths and on three deadline variants), [`test/deadline-revoke.test.ts`](../test/deadline-revoke.test.ts) 119 passing (return mode, errors 21-24), [`test/subscription-deadline.test.ts`](../test/subscription-deadline.test.ts) 17, [`test/deadline-library.test.ts`](../test/deadline-library.test.ts) 103, [`test/deadline-fuzz.test.ts`](../test/deadline-fuzz.test.ts) 5. With the 14 Oct binary present too (`PREVIOUS_LOCK_BINARY=<path>`, here the code cell's data read from testnet, data hash `0xab41…`), the first two are 725 and 121: the suite's 145 cases also pass on that binary, which refuses deadline-length args with error 10 even in owner mode. Without it those cases skip |
+
+Until 8 Dec 2026 the deployment was `0xab419466…4c08ce` (7,656 bytes, source
+`ba1fa58`, deployed 14 Oct, block 22,736,207); its 144 CKB-VM tests passed on 2
+Nov 2026, and most testnet runs in section 3 are on it.
 
 Rebuild and compare with the deployed code (Windows, repository root):
 
@@ -36,18 +45,20 @@ rustup toolchain install 1.99.0-x86_64-pc-windows-gnu --profile minimal --target
 npm ci && npm run check:lock-hash
 ```
 
-Output on 28 Oct 2026:
+Output on 17 Dec 2026:
 
 ```
-built    : 0xab419466529ea479590d4be7b23580ce2ddc640ba902735c9ad9a22dc64c08ce
-deployed : 0xab419466529ea479590d4be7b23580ce2ddc640ba902735c9ad9a22dc64c08ce (data2, deployment/testnet.json)
+binary   : contracts/session-lock/target/riscv64imac-unknown-none-elf/release/session-lock (9448 bytes)
+sha256   : a0f4805665f2b9346548bd7d10d863f9db940f0e192c328489e785e7796aa35c
+built    : 0x900767d9985bf164ddf4c923fa5adcb34e410505595a6a851e76c05cde45652b
+deployed : 0x900767d9985bf164ddf4c923fa5adcb34e410505595a6a851e76c05cde45652b (data2, deployment/testnet.json)
 OK: the build is byte-identical to the deployed session lock
 ```
 
 Then run the CKB-VM tests (needs `ckb-debugger` on PATH; one test by name with `-t`):
 
 ```sh
-npx vitest run test/session-lock.test.ts
+npx vitest run test/session-lock.test.ts test/deadline-revoke.test.ts
 npx vitest run test/session-lock.test.ts -t "rejects one shannon over max_per_tx"
 ```
 
@@ -58,6 +69,7 @@ Earlier deployments, kept in `TESTNET_LEGACY_DEPLOYMENTS` (`src/lock.ts`) so
 |---|---|---|---|
 | 8 Oct 2026 | `0x1ae8b8f7…26bc20` | [`0xab2e69b8…43d2`](https://testnet.explorer.nervos.org/transaction/0xab2e69b8b97c15bddeb80954edd6d33befcd2fe9e4243377a46f14a3e1c343d2) | errors 16, 17, 18; token sessions |
 | 13 Oct 2026 | `0x1cb77242…1590cd` | [`0x37cfe04f…b071`](https://testnet.explorer.nervos.org/transaction/0x37cfe04f64fd4dbec3803a972a51b7080f9ca1a3042535e97b7a756d0e03b071) | token sessions (errors 19, 20) |
+| 14 Oct 2026 | `0xab419466…4c08ce` | [`0xf3098bdb…77f2`](https://testnet.explorer.nervos.org/transaction/0xf3098bdb9a7bb1c500990be0f1159b7e66f507fef6b7a4f904046024284877f2) | the deadline return path (errors 21-24); it refuses 88/120/136/168-byte args with error 10, owner mode included |
 
 ## 2. How a rejection is recorded
 
@@ -80,6 +92,12 @@ node's full text; the lock smoke's 28 Oct run
 ([`evidence/2026-10-28-smoke-lock.log`](evidence/2026-10-28-smoke-lock.log))
 has it in full for errors 12, 13, 14, 16, 17 and 18.
 
+A deadline return sent before its deadline is refused before any script runs:
+the node's `since` check (consensus, RFC 0017) answers
+`Transaction(Immature(Inputs[0]): the transaction is immature because of the since requirement)`,
+with no script error code. The deadline smokes log that text in full, and
+`npm run evidence` prints it as `REJECTED  Immature`.
+
 ## 3. Rules and evidence
 
 Error codes are from `enum Error` in `main.rs`. Each test name is in
@@ -90,7 +108,10 @@ Error codes are from `enum Error` in `main.rs`. Each test name is in
 - **Rule.** In session mode, capacity of the session inputs minus capacity
   returned to the same lock must not exceed `max_per_tx`. Fees count as outflow.
 - **Check.** `main.rs`, `if spent.saturating_sub(change) > args.max_per_tx { return Err(Error::OutflowExceeded) }`.
-- **Status: testnet, current.**
+- **Status: testnet, 14 Oct deployment.** On the current one, a session spend
+  by the key of 100 CKB (`max_per_tx`) to another lock was accepted on 8 Dec:
+  [`0x486daffb…2402`](https://testnet.explorer.nervos.org/transaction/0x486daffb3bdf631f4c58590167df08a137c885aa39ec04f889b65a56f67b2402)
+  (a deadline session, [log](evidence/2026-12-08-smoke-deadline.log), step 4b).
 - **Accepted.** A spend of exactly 100 CKB (`max_per_tx`), session key only:
   [`0xe2fced3a…0a8b`](https://testnet.explorer.nervos.org/transaction/0xe2fced3a5d73059465f0b9400acdf0cba3fc27e441b82d1faebcbe44b1b20a8b)
   (14 Oct, block 22,736,242). Cells funded in
@@ -122,7 +143,7 @@ Error codes are from `enum Error` in `main.rs`. Each test name is in
 - **Rule.** In a token session, token units in the session inputs minus units in
   the change must not exceed `max_per_tx_token`.
 - **Check.** `main.rs`, `if token_in.saturating_sub(token_change) > token.max_per_tx { return Err(Error::TokenOutflowExceeded) }`.
-- **Status: testnet, current.**
+- **Status: testnet, 14 Oct deployment.**
 - **Accepted.** 3 units twice to the creator, session key only:
   [`0xa8d1d98f…4a88`](https://testnet.explorer.nervos.org/transaction/0xa8d1d98f8fd5b22cab9fd989b58a39995171e7099b1df5df46292c6ca8f94a88),
   [`0xba27bcc5…b19d`](https://testnet.explorer.nervos.org/transaction/0xba27bcc564c00cdf2b8b3d3badc30091a29f17fbc4ce71bbb84117af6cb7b19d)
@@ -145,7 +166,10 @@ Error codes are from `enum Error` in `main.rs`. Each test name is in
 - **Rule.** If `min_interval > 0`, every session input must carry a relative
   block-number `since` of at least `min_interval`.
 - **Check.** `main.rs`, the `args.min_interval > 0` block: `!relative_blocks || since & SINCE_VALUE_MASK < args.min_interval` returns `Error::RateLimited`. The node enforces the `since` itself, so the cell must really have aged that many blocks.
-- **Status: testnet, current.**
+- **Status: testnet, 14 Oct deployment.** On the current one, the subscription
+  charge of 17 Dec a period after the opening (24 blocks) was accepted:
+  [`0xffbcf148…5513`](https://testnet.explorer.nervos.org/transaction/0xffbcf148861c3b5a9a4a011d51b00c098328310541b97f51f03706c46fa45513)
+  ([log](evidence/2026-12-17-smoke-subscription-deadline.log)).
 - **Rejected.** The rate-limited cell (`min_interval` 3) spent with no `since`:
   `rejected by the network: code 14 (rate limited: input too young)`, node text
   `... source: Inputs[0].Lock, cause: ValidationFailure: see error code 14 ...`
@@ -176,7 +200,7 @@ Error codes are from `enum Error` in `main.rs`. Each test name is in
 - **Rule.** A session spend may send at most one output back to the session
   lock, so the key cannot multiply cells to multiply the per-cell rate limit.
 - **Check.** `main.rs`, `if change_cells > 1 { return Err(Error::TooManyChangeCells) }`.
-- **Status: testnet, current.**
+- **Status: testnet, 14 Oct deployment.**
 - **Rejected.** The change split into two cells at zero outflow:
   `rejected by the network: code 16 (too many change cells: a session spend may not split the session cell)`,
   node text `... source: Inputs[0].Lock, cause: ValidationFailure: see error code 16 ...`
@@ -197,12 +221,12 @@ Error codes are from `enum Error` in `main.rs`. Each test name is in
   own cell and pay anyone from there.
 - **Check.** `main.rs`, `else if lock != recipient && lock != args.owner_lock_hash { return Err(Error::RecipientNotAllowed) }`
   and `if key_out > key_in { return Err(Error::KeyCellGrew) }` (tokens: `key_token_out > key_token_in`).
-- **Status, error 17: testnet, current.**
+- **Status, error 17: testnet, 14 Oct deployment.**
   - **Rejected.** A recipient-scoped cell moving 50 CKB into the key cell:
     `rejected by the network: code 17 (the key cell may not grow in a session spend)`,
     node text `... source: Inputs[0].Lock, cause: ValidationFailure: see error code 17 ...`
     ([log](evidence/2026-10-14-smoke-lock.log), step 7).
-- **Rejected on testnet, current (error 13).** 28 Oct 2026: a recipient-scoped
+- **Rejected on testnet, 14 Oct deployment (error 13).** 28 Oct 2026: a recipient-scoped
   cell (recipient: the owner) pays 100 CKB, exactly `max_per_tx`, to a fresh key's
   lock, so only the recipient rule can object. The transaction is built by hand,
   because `spendInSession` refuses it before signing. The node's full answer:
@@ -212,7 +236,7 @@ Error codes are from `enum Error` in `main.rs`. Each test name is in
   errors 12, 14, 16, 17 and 18 with the node's full text and swept every cell back:
   [`0xa3e43a1e…d144`](https://testnet.explorer.nervos.org/transaction/0xa3e43a1e7ef05712dc7d97047027ea14bc73702be1e66e4df6b7d0b1f704d144).
   Reproduce: `FUNDER_KEY=0x... npm run smoke:lock -- --third-party`.
-- **Accepted, recipient-scoped, current.** Payments that went only to the
+- **Accepted, recipient-scoped, 14 Oct deployment.** Payments that went only to the
   recipient: token payments
   [`0xa8d1d98f…4a88`](https://testnet.explorer.nervos.org/transaction/0xa8d1d98f8fd5b22cab9fd989b58a39995171e7099b1df5df46292c6ca8f94a88)
   and [`0xba27bcc5…b19d`](https://testnet.explorer.nervos.org/transaction/0xba27bcc564c00cdf2b8b3d3badc30091a29f17fbc4ce71bbb84117af6cb7b19d)
@@ -238,7 +262,7 @@ Error codes are from `enum Error` in `main.rs`. Each test name is in
   xUDT. A change cell typed by a script the key controls could later refuse every
   spend, the owner's sweep included.
 - **Check.** `main.rs`, the `Error::TypedCell` returns: on group inputs (`has_type` / `Held::Other`), on the change output, and on payments to the recipient or owner.
-- **Status: testnet, current.**
+- **Status: testnet, 14 Oct deployment.**
 - **Rejected, adversarial.** The change given a valid Type ID type script (so
   only the session lock objects):
   `rejected by the network: code 18 (session cells and their change may not carry a type script (in a token session: none but the token))`,
@@ -263,7 +287,11 @@ Error codes are from `enum Error` in `main.rs`. Each test name is in
 - **Check.** `main.rs`, `if owner_present { return Ok(()) }`, evaluated before any
   session rule. The key-cell sum computed before it saturates instead of
   failing, so an oversized key cell cannot block an owner sweep.
-- **Status: testnet, current.**
+- **Status: testnet, 14 Oct deployment, and current.** On the current one, an
+  owner close of a deadline session after its deadline, racing a return, was
+  accepted:
+  [`0xaae3348e…7700`](https://testnet.explorer.nervos.org/transaction/0xaae3348e4535ec16fbfa9232e8f42f90d5c49be76938d1671eb2baed0e197700)
+  ([log](evidence/2026-12-08-smoke-deadline.log), step 4a; see "Deadline return" below).
 - **Accepted, owner sweep ignoring the scope.** The three session cells (one
   rate-limited, one recipient-scoped) and the key cell swept back in one
   transaction, no `since`:
@@ -314,6 +342,164 @@ Error codes are from `enum Error` in `main.rs`. Each test name is in
 - **Reproduce.** `FUNDER_KEY=0x... npm run smoke:recover`;
   `FUNDER_KEY=0x... npm run matrix:wallets`.
 
+### Deadline return (errors 21 to 24: return mode)
+
+- **Rule.** Args 8 bytes longer than usual (88, 120, 136 or 168) end with a
+  deadline D, stored as the exact absolute `since` a return must carry (block
+  number or timestamp, never epoch). If neither the owner's nor the key's lock
+  has an input and D is well formed, the lock is in return mode, and anyone may
+  send the session's cells back to the owner with no signature, provided:
+  R1, every input of the transaction is in this script group (error 22); R2,
+  every input carries a `since` with D's flag byte and a value of at least D's
+  (error 21), so consensus has checked that D has passed; R4, the group's
+  inputs carry no type but the session's token (18, 19, 15); R3, there is
+  exactly one output, under the owner's lock, untyped and empty, or in a token
+  session the token with exactly 16 data bytes holding at least the group's
+  units (error 23); R5, inputs minus that output are at most `REVOKE_FEE_CAP`,
+  100,000 shannons (error 24). Owner mode keeps priority, and session mode is
+  unchanged, before and after D. A malformed D disables return mode (error 11)
+  and nothing else.
+- **Check.** `main.rs`, `fn return_mode`: `if group != inputs { return Err(Error::ReturnForeignInput) }` (R1),
+  `if !reached { return Err(Error::DeadlineNotReached) }` (R2), the
+  `Error::ReturnBadOutput` returns (R3) and
+  `if spent.saturating_sub(capacity(0, Source::Output)?) > REVOKE_FEE_CAP { return Err(Error::ReturnFeeExceeded) }` (R5);
+  `fn deadline_well_formed` for D.
+- **Status: testnet, current** for accepted returns and for the node refusing
+  a return before D. Errors 21 to 24 themselves are **CKB-VM only**: before D
+  the node refuses the `since` (immature) before any script runs, and no
+  malformed return was sent.
+- **Accepted.** A return of session A (88-byte args, D a timestamp,
+  2026-12-08 13:41:26 UTC), sent once the chain's median time passed D, with
+  no signature and no witness:
+  [`0x33090cd7…b278`](https://testnet.explorer.nervos.org/transaction/0x33090cd787690bcae515a536aef98c39a63e7b6461a82a4a6323e5652672b278)
+  (8 Dec; one input with `since` = D, one output of 249.99999738 CKB to the
+  owner, fee 262 shannons, 13,598 cycles;
+  [log](evidence/2026-12-08-smoke-deadline.log), step 3).
+- **Rejected before D.** The same transaction, sent while the median time was
+  still before D: the node's answer
+  `TransactionFailedToVerify: Verification failed Transaction(Immature(Inputs[0]): the transaction is immature because of the since requirement)`,
+  RPC code -302 (same log, step 2). This refusal is consensus (RFC 0017), not
+  the lock: it is what R2 relies on. `revokeExpired` sent nothing at that point
+  (`notYet`).
+- **Races after D (the key keeps working until a return commits).** Session B:
+  a return and an owner close sent 0.25 s apart; the owner close committed
+  ([`0xaae3348e…7700`](https://testnet.explorer.nervos.org/transaction/0xaae3348e4535ec16fbfa9232e8f42f90d5c49be76938d1671eb2baed0e197700)),
+  the return `0x484c2467…30d3` did not. Session C: with a return
+  `0x314f34b2…97c3` pending, the session key spent the same cell, refused by
+  the pool at 730 and at 1,356 shannons of fee
+  (`PoolRejectedRBF ... expect it to >= 1357`), accepted at 1,357
+  ([`0x486daffb…2402`](https://testnet.explorer.nervos.org/transaction/0x486daffb3bdf631f4c58590167df08a137c885aa39ec04f889b65a56f67b2402),
+  100 CKB = `max_per_tx`); the keeper's rebuild on the next tip returned the
+  change, 149.99999738 CKB, to the owner
+  ([`0x025005c4…ed07`](https://testnet.explorer.nervos.org/transaction/0x025005c4c06f2685a7ad36d4a41d7cfdb0a9d7804f25ef2e057ef545f936ed07),
+  13,598 cycles). Same log, step 4. `npm run evidence` confirms both losing
+  returns never committed.
+- **CKB-VM tests** ([`test/deadline-revoke.test.ts`](../test/deadline-revoke.test.ts),
+  the deployed binary). Accepted, on each of the four layouts: "one input, since
+  = D, fee 0"; "fee exactly the cap". Accepted, one layout each: "several group inputs: 2, since = D and since
+  > D"; "16 group inputs, one owner output"; "timestamp metric: since = D and
+  since > D"; "token session: untyped and token cells mixed, token output with
+  the total"; "A20: witnesses are not read (junk witnesses accepted, none
+  needed)"; "token return: the whole transaction (lock and xUDT) verifies".
+  Error 21: "since 0"; "no since at all (the default 0)"; "value D - 1";
+  "timestamp value D - 1"; "A2/T1: relative since with value >= D (mature long
+  before D)"; "A4/T3: other metric: a timestamp since against a block D, and a
+  block since against a timestamp D"; "A3/T2: the epoch raw-value vector";
+  "reserved flag bit %i set on the since"; "one of sixteen inputs one block
+  short". Error 22: "A19: a fee payer's input"; "A1/T5: two sessions of one
+  owner, one owner output claimed by both: both groups refuse"; "a legacy-layout
+  session of the same owner as a foreign input"; "R1 is checked before R2".
+  Error 23: "A12/T9: two outputs, both the owner's"; "A4/T4: output to another
+  lock"; "output back to the session lock itself"; "no output at all"; "A7/T8:
+  typed output in a plain session"; "output with data (plain session)";
+  "A8/T10: token amount one unit short"; "A8: burning one unit passes xUDT
+  (outputs <= inputs) but the lock refuses, 23". Error 24: "refuses fee cap + 1
+  (24, A11)", on each layout. Mode order: "A18: the key cell present switches to
+  session mode, never return mode"; "owner mode keeps priority with a deadline,
+  after D (since = D), paying anyone"; under "deadline well-formedness", a
+  malformed D gives 11 to a return, while the owner still sweeps and session
+  mode is as without a deadline. Args lengths 81, 87, 89, 119, 121, 135, 137,
+  167 and 169: 10. [`test/deadline-fuzz.test.ts`](../test/deadline-fuzz.test.ts)
+  runs the binary against a model of R1-R5 on random transactions (deadlines
+  well formed or not, sinces around D, return-shaped outputs) and random args
+  of every length, and checks the invariants of every accepted return.
+- **Reproduce.** `FUNDER_KEY=0x... npm run smoke:deadline`;
+  `npx vitest run test/deadline-revoke.test.ts`, one rule with
+  `-t "R2: the deadline proof"`.
+
+### Keeper: anyone returns expired sessions it finds
+
+- **Rule.** Return mode needs no key and no signature, so a third party that
+  knows nothing of the owner can find expired sessions under the deployment
+  and return them. `findExpiredSessions` pages the deployment's cells (with no
+  owner given) and `revokeExpired` builds the return; `examples/keeper.ts`
+  runs both on every new tip.
+- **Check.** The same `return_mode` as above; the keeper is library code.
+- **Status: testnet, current.**
+- **Accepted.** 8 Dec: two sessions opened with one deadline
+  ([`0xdf102b4e…c6c6`](https://testnet.explorer.nervos.org/transaction/0xdf102b4e78d9c5c17844f34d8da3952cd5c85021ac9b1a9c43bb5e1bc4dad6c6),
+  [`0xd74fcb06…c64a`](https://testnet.explorer.nervos.org/transaction/0xd74fcb06eccc3b57b4b6e36976b87b01506e781301659c8ff9a01fa3f69fc64a));
+  the keeper, with no owner filter, sent nothing before D and returned both on
+  the first tip it checked after it (block 23,321,380):
+  [`0x638008d5…e232`](https://testnet.explorer.nervos.org/transaction/0x638008d51d396196f2079af2e542c051a133698e47e3ec1ef8295f0ba890e232)
+  and [`0xd4e03e79…5226`](https://testnet.explorer.nervos.org/transaction/0xd4e03e7916b081abcec807ff434663737cc0c24394631339ad6f60705b685226),
+  199.9999476 CKB each to the owner, fee 5,240 shannons (the node's fee rate;
+  cap 100,000), 13,598 cycles
+  ([log](evidence/2026-12-08-smoke-keeper.log)).
+- **Library tests** ([`test/deadline-library.test.ts`](../test/deadline-library.test.ts),
+  fake chain, every return run through the deployed binary in CKB-VM): "plain
+  session: young cells in one return first, the mature one alone; every return
+  accepted by the lock"; "token session: every unit back in one 16-byte token
+  cell, accepted by the lock"; "before the deadline: notYet, nothing sent";
+  "timestamp deadline: compared with the node's median time
+  (get_blockchain_info), seconds against ms"; "a fee rate whose fee is above
+  REVOKE_FEE_CAP is refused locally, nothing sent"; "findExpiredSessions lists
+  the owner's expired sessions with their cells, not the unexpired or malformed
+  ones"; "L3: without ownerLock, cells that sort first do not hide an expired
+  session after them (paged)"; and, under `planReturns`, "a slower keeper
+  widens the window".
+- **Reproduce.** `FUNDER_KEY=0x... npm run smoke:keeper`.
+
+### Subscription deadlines (2.8.0)
+
+- **Rule.** A subscription is a session with the subscriber as owner, the
+  charger as key and the period as `min_interval`. `openSubscription(..., {
+  deadline })` writes D into its args (120 bytes; 168 with a token), with
+  `periodBlocks` at least 24. Until a return commits the creator charges as
+  before; after D anyone may return what is left to the subscriber, which ends
+  access as a cancel does. The session lock is unchanged: the deployed binary
+  already read these lengths.
+- **Check.** The same `return_mode`; charges are session mode (errors 12 to 14).
+- **Status: testnet, current.**
+- **Accepted.** 17 Dec: opened with a block deadline (D = block 23,417,108),
+  first 10 CKB paid:
+  [`0xce93dbae…9526`](https://testnet.explorer.nervos.org/transaction/0xce93dbaef114d4acbb547fbca70c31f61f82d6e27bdcf200da46bfd5b9809526);
+  a charge a period later, before D (block 23,417,090):
+  [`0xffbcf148…5513`](https://testnet.explorer.nervos.org/transaction/0xffbcf148861c3b5a9a4a011d51b00c098328310541b97f51f03706c46fa45513);
+  after D, `findExpiredSessions` with no owner given found it (the subscriber's
+  lock read from the opening) and the return sent 170.9999476 CKB to the
+  subscriber, fee 5,240 shannons, 13,791 cycles, committed in block 23,417,110:
+  [`0x676ff3e4…9e82`](https://testnet.explorer.nervos.org/transaction/0x676ff3e4d1633bca5667f3121a257b7c837ae546565d9e643b1a4cf8c0dc9e82).
+  `subscriptionStatus` then says returned, not active.
+- **Rejected before D.** A return built by hand at block 23,417,090
+  (`0x93a54879…4b4e`): refused by the node as `Immature`; `revokeExpired` sent
+  nothing (`notYet`)
+  ([log](evidence/2026-12-17-smoke-subscription-deadline.log), step 3).
+- **CKB-VM and library tests** ([`test/subscription-deadline.test.ts`](../test/subscription-deadline.test.ts),
+  every transaction the library builds run through the deployed binary): "a
+  charge before the deadline: the price to payTo, the change under the same
+  120-byte lock"; "a token charge with a deadline (168-byte args): every shannon
+  stays, one price of tokens leaves"; "the cancel, before or after the deadline:
+  everything back to the subscriber, owner mode"; "after the deadline the keeper
+  finds it (the subscriber's lock from the opening, past a charge) and returns
+  it"; "a token subscription after the deadline: the tokens and the CKB back in
+  one token cell"; "before the deadline: no return (notYet), and the keeper
+  lists nothing"; "recovery lists the subscription's cells with the subscriber's
+  sessions and sweeps them"; and the opening checks ("periodBlocks under
+  DEADLINE_MIN_INTERVAL (24) is refused; 24 is taken", "under today's stand-in
+  (an unlisted binary) and every legacy deployment: refused, nothing sent").
+- **Reproduce.** `FUNDER_KEY=0x... CREATOR_KEY=0x... npm run smoke:subscription-deadline`.
+
 ### Authorisation, args and data checks (errors 10, 11, 15, 19): CKB-VM only
 
 None of these has been triggered on testnet. They are covered by CKB-VM tests
@@ -321,7 +507,7 @@ against the deployed binary:
 
 | Code | Meaning | Check in `main.rs` | CKB-VM tests |
 |---|---|---|---|
-| 10 | bad args | `parse_args`: args not 80, 112, 128 or 160 bytes | "rejects args that are too short / between the two valid lengths / between the plain and the token lengths / between the two token lengths / too long" |
+| 10 | bad args | `parse_args`: args not 80, 112, 128 or 160 bytes, or 8 more with a deadline (88, 120, 136, 168) | "rejects args that are too short / between the two valid lengths / between the plain and the token lengths / between the two token lengths / too long" |
 | 11 | not authorised | `if !session_present { return Err(Error::NotAuthorized) }` | "rejects a spend with neither the owner nor the session key present"; "rejects a stranger's input posing as authorisation" |
 | 15 | capacity overflow | `checked_add(...).ok_or(Error::CapacityOverflow)` on every sum | "rejects inputs whose token amounts overflow u128" |
 | 19 | token data | token cell with under 16 data bytes, or token change not exactly 16 | "rejects token change carrying extension data"; "rejects token change with under 16 data bytes"; "rejects a token-typed session input with under 16 data bytes"; "rejects a key-locked token output with short data (recipient set)" |
@@ -338,7 +524,7 @@ only**: the deployed binary in ckb-debugger, none sent to testnet. Test names
 are under `adversarial (leaked key, malicious app)` in
 [`test/session-lock.test.ts`](../test/session-lock.test.ts); run them with
 `npx vitest run test/session-lock.test.ts -t "adversarial"`. Added 28 Oct 2026;
-no case found a fault in the lock, and the lock source is unchanged.
+no case found a fault in the lock, and the lock source was not changed for them.
 
 In the harness, "sibling" is a second session-lock cell with its own args (same
 code), and the lookalike locks share code hash and args with the real one but
@@ -566,7 +752,7 @@ group B's change, with and without recipients; one key with two sessions drawing
 the sum of their limits and one shannon more. On the default seed: 1,001
 accepted groups (827 in session mode), 177 transactions every group accepted
 (80 with three or more groups in session mode), 1,294 refusals checked. No case
-found a fault in the lock, and the lock source is unchanged.
+found a fault in the lock, and the lock source was not changed for it.
 
 ### Payout contention: the pool view after a send (testnet)
 
@@ -612,21 +798,30 @@ after the node's refusal) is what covers it.
 
 ## 4. Summary
 
-| Rule | Code | Testnet, current | Raw node text logged | CKB-VM |
+Rows down to "Owner sweep" were run on the 14 Oct deployment (`0xab41…`); the
+deadline rows on the current one (`0x9007…`), from 8 Dec.
+
+| Rule | Code | Testnet | Raw node text logged | CKB-VM |
 |---|---|---|---|---|
-| Spending limit (CKB) | 12 | rejected and accepted | yes (full, 28 Oct run) | yes |
+| Spending limit (CKB) | 12 | rejected and accepted; accepted on the current deployment too | yes (full, 28 Oct run) | yes |
 | Spending limit (token) | 20 | rejected and accepted | no, parsed code only | yes |
-| Rate limit | 14 | rejected and accepted | yes (full, 28 Oct run) | yes |
+| Rate limit | 14 | rejected and accepted; accepted on the current deployment too | yes (full, 28 Oct run) | yes |
 | No splitting | 16 | rejected | yes (full, 28 Oct run) | yes |
 | Recipient: key cell may not grow | 17 | rejected | yes (full, 28 Oct run) | yes |
 | Recipient: pay only the recipient | 13 | rejected and accepted | yes (full, 28 Oct run) | yes |
 | No type scripts | 18 | rejected | yes (full, 28 Oct run) | yes |
-| Owner sweep, recovery, cancel | - | accepted (with decoy, keys lost) | - | yes |
+| Owner sweep, recovery, cancel | - | accepted (with decoy, keys lost); owner close accepted on the current deployment | - | yes |
+| Deadline return accepted after D (return mode, R1-R5) | - | accepted: 5 returns, each re-checked by `npm run evidence` | - | yes |
+| Return before D | - | refused by consensus (`Immature`), session and subscription | yes (full) | yes, 21 |
+| Deadline proof, foreign input, bad output, fee over the cap | 21, 22, 23, 24 | not run | - | yes |
+| Keeper: returns found with no owner given | - | accepted (2 sessions, 1 subscription) | - | library tests in CKB-VM |
+| Return races: owner close, key spend by RBF | - | owner close won; key won at 1,357 shannons, the rest returned | yes (RBF text) | - |
+| Subscription with a deadline: charge before D, return after | 12 to 14 (charge) | accepted | - | yes |
 | Args, authorisation, overflow, token data | 10, 11, 15, 19 | not run | - | yes |
 | Adversarial cases (section 3, last part) | 10 to 18 | not run | - | yes, 42 tests |
 | Aggregate outflow across inputs | 11 to 14, 20 | not run | - | yes, 23 tests |
 | Accounting invariant across groups | 11 to 14, 16, 17, 20 | not run | - | yes, 800 generated transactions and 5 fixed cases |
-| Expiry | - | not enforceable on chain | - | - |
+| Expiry (`expiresAt`) | - | not enforceable on chain; a deadline lets anyone return the funds after it (rows above) | - | - |
 
 The 8 Oct deployment's lock smoke
 ([log](evidence/legacy-2026-10-08-smoke-lock.log)) showed errors 12 and 14 on
@@ -643,7 +838,8 @@ Consistent with the README's [Limits](../README.md#limits):
   passed; `expiresAt` is checked in the browser. Browser expiry does not revoke
   the key's on-chain authority: a leaked key stays valid, within `max_per_tx`,
   the recipient and the rate limit, and the funds stay at risk until the owner's
-  sweep (`closeSession` or `recoverSessions`) is confirmed.
+  sweep (`closeSession` or `recoverSessions`) is confirmed, or, for a session
+  opened with a deadline, until a return after the deadline is.
 - **No rate limit means repeated spends.** With `min_interval` 0, every spend
   is within `max_per_tx`, but spends can repeat every block until the cell is
   empty (shown above). `openSession` warns (`SessionWarning`,
@@ -655,7 +851,9 @@ Consistent with the README's [Limits](../README.md#limits):
   cells under a session lock with their own money, giving the key more cells to
   spend from in the same block.
 - **An owner sweep can be raced.** The key holder can replace a pending sweep by
-  paying a higher fee. No testnet run here races a sweep.
+  paying a higher fee. No testnet run here
+  races a sweep against the key (step 4a of the 8 Dec run raced one against a
+  return).
 - **A subscription's history can still be flooded, at a price.** A status or a
   charge reads the lock's history for the last period and refuses rather than
   stop short of the last charge (which could let a second charge into the
@@ -694,16 +892,31 @@ Consistent with the README's [Limits](../README.md#limits):
   subscription's charger lock has its own opt-in, `allowUnreviewedChargerLock`.
   A multisig with a since or an Omnilock time-lock delays the owner's sweep as
   much as a thief's spend, while the session key keeps spending. Covered by
-  `test/owner-lock.test.ts`. The lock itself cannot tell. JoyID is accepted but
+  `test/owner-lock.test.ts`, and against the real testnet scripts by
+  `npm run smoke:owner-locks` (2 Nov 2026, [log](evidence/2026-11-02-smoke-owner-locks.log):
+  each lock class's verdict, and `openSession` refusing the unsafe ones before
+  any signing or send). The lock itself cannot tell. JoyID is accepted but
   reviewed from its documentation only: its contract is closed source, so it
   could not be reviewed from source; revisit if the source becomes available.
   The kit has no option to exclude it; an app that does not want JoyID owners
   compares the owner's lock with `getKnownScript(ccc.KnownScript.JoyId)` and
   refuses it before calling `openSession`, then calls `assertSigningLock` for
   the rest (example in README.md and docs/API.md).
-- **Gaps in this evidence.** Errors 10, 11, 15 and 19 have not been sent to
-  testnet; the token limit's rejection (20) has no raw node text. The lock smoke's
-  rejections have the node's full text since the 28 Oct run.
+- **The key keeps working until a return commits.** After D the session key
+  can still spend, and can replace a pending return by paying a higher fee
+  (shown on testnet, "Deadline return" above). With a rate limit, which a
+  deadline requires (at least 24 blocks), that bounds the loss per cell; the
+  README's [Deadline revoke](../README.md#deadline-revoke-on-testnet) gives the
+  bound. A timestamp deadline is compared with the median time of the last 37
+  blocks, so a return becomes possible a few minutes after D.
+- **Someone has to send the return.** Nothing happens at D by itself: the owner,
+  the app's server or any keeper must send it. Its fee, up to the cap (0.001
+  CKB), comes out of the returned funds. One session per return transaction (R1).
+- **Gaps in this evidence.** Errors 10, 11, 15 and 19, and the return-mode
+  errors 21 to 24, have not been sent to testnet; the token limit's rejection
+  (20) has no raw node text. The rule-by-rule rejections (12 to 18, 20) were
+  sent to the 14 Oct deployment, not repeated on the current one. The lock
+  smoke's rejections have the node's full text since the 28 Oct run.
 
 ## 6. Re-checking this report
 
@@ -712,9 +925,30 @@ npm run evidence
 ```
 
 reads every log in [`docs/evidence/`](evidence/), prints each step and each
-rejection code, and checks every transaction hash on public testnet with
-read-only RPC: committed, its block and time, and which session-lock deployment
-it runs. It also checks that the deploy cell is live and its data hash equals
-`codeHash`. It exits 1 if a hash is not committed or a log not named `legacy-*`
-contains a transaction on another deployment. `CKB_RPC` selects another testnet
-node. It sends nothing.
+rejection (a session-lock error code, a return refused as `Immature`, an RBF
+refusal), and checks every transaction hash on public testnet with read-only
+RPC: committed, its block and time, its cycles, and which session-lock
+deployment it runs. Specifically:
+
+- **Deployments.** Each one, current and legacy (read from `src/lock.ts` and
+  `deployment/testnet.json`): its code cell is live, its data hash equals its
+  code hash, its size and its deploy block. On 17 Dec 2026: `0x9007…` 9,448
+  bytes at block 23,320,047; `0xab41…` 7,656 bytes; `0x1cb7…` 5,344 bytes;
+  `0x1ae8…` 4,344 bytes.
+- **Which deployment.** A transaction in a log not named `legacy-*` must run
+  the deployment that was testnet's newest at its block (before 8 Dec,
+  `0xab41…`; from it, `0x9007…`).
+- **Races.** A transaction a log's table marks `sent` rather than `committed`
+  (the losing return of a race) must not be committed.
+- **Returns.** Every committed transaction in return mode (deadline-length
+  args, no owner and no key input) is re-checked from the chain's data: R1 all
+  inputs in the one group, R2 each `since` with D's flags and at least D's
+  value, R4 no input type but the token, R3 one output under the owner's lock (untyped and empty, or the token
+  with the group's units), R5 the fee at most 100,000 shannons, and the binary
+  on `DEADLINE_CAPABLE_BINARIES`. It prints D and the number of witnesses
+  (0 for every return in these logs: no signature).
+- **Cycles.** A cycle count on the same log line as a transaction link must
+  equal the node's (`get_transaction`'s `cycles`).
+
+It exits 1 on any failure. `CKB_RPC` selects another testnet node. It sends
+nothing.

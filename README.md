@@ -512,7 +512,9 @@ since each sees the other's change as a third party, so a creator sends one
 charge per subscriber. A subscriber's cancel sweeps every cell of the
 subscription in one transaction.
 
-A charge costs the session lock 20,999 cycles.
+A charge costs the session lock 21,589 cycles on the deployed binary (the 17 Dec
+charge below, 120-byte args, replayed with ckb-cycle-tools; 20,999 on the 14 Oct
+binary).
 
 `npm run smoke:subscription` runs it on testnet. Run on 26 Oct 2026:
 [opened, first period paid](https://testnet.explorer.nervos.org/transaction/0x383242a3bf89ae8007fc8fc4f7ec04420718c2e32590bdbbd445bcf4c4e2a1b9)
@@ -536,8 +538,8 @@ ran it on 27 Oct 2026 with the demo token:
 → [cancelled by the subscriber alone](https://testnet.explorer.nervos.org/transaction/0x9121f5f3bcd7614a2c191ec99550bf57f56117733cdd670a3e2fb300f9c05f51).
 
 **Ending on its own.** `openSubscription(..., { deadline: { at } })` (or
-`{ block }`) writes a deadline into the subscription's lock (unreleased; the
-deployed lock already reads it). The creator charges as usual until then; after
+`{ block }`) writes a deadline into the subscription's lock (since 2.8.0; the
+session lock is unchanged, the deployed `0x9007…` binary already reads it). The creator charges as usual until then; after
 it anyone, a keeper included, with no signature, can send what is left back to
 the subscriber (`revokeExpired`, `findExpiredSessions`, examples/keeper.ts),
 which ends access as a cancel does. The same rules as a session's deadline (see
@@ -717,9 +719,13 @@ Rust. A cell under it can be spent two ways:
 
 Signatures are delegated to the standard secp256k1 locks of the owner and the
 session key (the pattern sUDT's owner mode uses), so the script carries no
-cryptography: **7.6 KB, no allocator, no C, 15,651 cycles per run** — about 0.9% of
-a session spend (29,031 on a token spend, 1.7%). 144 tests run it in the real CKB-VM, most asserting a specific
-rejection code, and CI builds the contract and requires them.
+cryptography: **9,448 bytes, no allocator, no C, 17,348 cycles for a session spend
+on testnet** — about 1.1% of the transaction (the deployed `0x9007…` binary;
+figures and sources under [Enforced by the real network](#enforced-by-the-real-network)).
+In the real CKB-VM, `test/session-lock.test.ts` runs its rule-by-rule suite on
+legacy args and on three deadline variants (580 cases) and
+`test/deadline-revoke.test.ts` covers return mode (119), most asserting a
+specific rejection code; CI builds the contract and requires them.
 
 **What it cannot do:** enforce an expiry time. A CKB script can prove time has
 passed (`since` is a lower bound) but never that it has not. Expiry is enforced
@@ -738,7 +744,7 @@ is confirmed.
 | recipient | yes | yes, if `scope.recipients` has one entry (`openSession` reads it from the scope) |
 | rate limit | — | yes, per cell (`min_interval` blocks) |
 | revocation | — | only by an owner transaction (`closeSession` / `recoverSessions`) |
-| deadline (2.7.0, testnet since 8 Dec 2026) | — | anyone may return the funds to the owner after it, if someone does; the key keeps working until then (see below) |
+| deadline (sessions 2.7.0, subscriptions 2.8.0; testnet since 8 Dec 2026) | — | anyone may return the funds to the owner after it, if someone does; the key keeps working until then (see below) |
 
 ### If a session key leaks
 
@@ -885,11 +891,13 @@ What an app should do:
 
 ### Enforced by the real network
 
-Deployed on testnet: code hash `0xab419466…4c08ce` (`data2`, [deploy tx](https://testnet.explorer.nervos.org/transaction/0xf3098bdb9a7bb1c500990be0f1159b7e66f507fef6b7a4f904046024284877f2)),
+Deployed on testnet on 8 Dec 2026: code hash `0x900767d9…45652b` (`data2`,
+9,448 bytes, [deploy tx](https://testnet.explorer.nervos.org/transaction/0x33675bdaab6590e3b6ca071c0bfc35e301850fbcfbc5792fbe74ce0859f35360)),
 see [`deployment/testnet.json`](deployment/testnet.json). The code is immutable.
-Earlier deployments (8 Oct, before errors 16–18; 13 Oct, before token sessions)
-are kept in `TESTNET_LEGACY_DEPLOYMENTS`, so `recoverSessions` still sweeps
-sessions opened under them.
+Earlier deployments (8 Oct, before errors 16–18; 13 Oct, before token sessions;
+14 Oct, `0xab419466…4c08ce`, before the deadline return path) are kept in
+`TESTNET_LEGACY_DEPLOYMENTS`, so `recoverSessions` still sweeps sessions opened
+under them.
 `openSession` and `openSubscription` refuse them: new cells go under the current
 lock only.
 
@@ -929,7 +937,7 @@ transactions, the node's rejection text, the CKB-VM tests, and which rules have
 only been shown in CKB-VM tests. `npm run evidence` re-checks its logs against
 testnet, read-only.
 
-`npm run smoke:lock` runs the rules in the table below against public testnet. Run on 14 Oct 2026, on the current lock:
+`npm run smoke:lock` runs the rules in the table below against public testnet. Run on 14 Oct 2026, on the lock deployed then (`0xab41…`, now legacy; session mode is unchanged in `0x9007…`, whose own testnet runs are under [Deadline revoke](#deadline-revoke-on-testnet)):
 
 | Step | Network said |
 |---|---|
@@ -943,11 +951,26 @@ testnet, read-only.
 | Change given a type script (a valid Type ID) | **rejected**, error 18 (no type scripts) |
 | Owner sweeps everything back | [accepted](https://testnet.explorer.nervos.org/transaction/0x8019404b3708050660b921201ec534cc7f20ef68fa1e836012d33f531066bae5) |
 
-Cycles, measured with [ckb-cycle-tools](https://github.com/luongthanhtung03/ckb-cycle-tools)
-on the accepted session spend: the session lock 15,651, the key cell's
-secp256k1 lock 1,652,327, matching the node's 1,667,978 exactly. On a token
-payment from the /tokens page's flow: the session lock 29,031, xUDT 18,795, the
-creator's anyone-can-pay lock 34,106, the key 1,642,571 (1,724,503 in all).
+Cycles on the deployed `0x9007…` binary, replayed per script with
+[ckb-cycle-tools](https://github.com/luongthanhtung03/ckb-cycle-tools) 1.8.0 on
+17 Dec 2026 from testnet transactions in `docs/evidence/` (each total equals the
+node's figure, which `npm run evidence` also compares with the logs):
+
+| Transaction | Session lock | Whole transaction |
+|---|---:|---:|
+| Session spend by the key, 88-byte args with a deadline, rate limit 24 ([`0x486daffb…`](https://testnet.explorer.nervos.org/transaction/0x486daffb3bdf631f4c58590167df08a137c885aa39ec04f889b65a56f67b2402), 8 Dec) | 17,348 | 1,646,175 (the key's secp256k1 1,628,827) |
+| Subscription charge, 120-byte args ([`0xffbcf148…`](https://testnet.explorer.nervos.org/transaction/0xffbcf148861c3b5a9a4a011d51b00c098328310541b97f51f03706c46fa45513), 17 Dec) | 21,589 | 3,290,479 (anyone-can-pay 1,619,425, secp256k1 1,649,465) |
+| Deadline return, no signature ([`0x33090cd7…`](https://testnet.explorer.nervos.org/transaction/0x33090cd787690bcae515a536aef98c39a63e7b6461a82a4a6323e5652672b278), 8 Dec) | 13,598 | 13,598 |
+| A subscription returned after its deadline ([`0x676ff3e4…`](https://testnet.explorer.nervos.org/transaction/0x676ff3e4d1633bca5667f3121a257b7c837ae546565d9e643b1a4cf8c0dc9e82), 17 Dec) | 13,791 | 13,791 |
+
+In the CKB-VM tests (`PRINT_CYCLES=1 npx vitest run test/deadline-revoke.test.ts -t cycles`,
+17 Dec) the same binary takes 16,187 cycles for a session spend with 80-byte
+args and 16,243 with 88; a return 13,592 with one input, 21,701 with 4 and
+54,137 with 16 (a token return 15,676, 27,088 and 72,736). On the 14 Oct binary
+(`0xab41…`, measured then with ckb-cycle-tools): a session spend 15,651 of
+1,667,978, and a token payment from the /tokens page's flow 29,031 for the
+session lock, xUDT 18,795, the creator's anyone-can-pay lock 34,106, the key
+1,642,571 (1,724,503 in all).
 
 ### v0.1 browser flow, verified on public testnet
 

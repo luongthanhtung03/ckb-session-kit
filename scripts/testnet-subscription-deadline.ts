@@ -1,5 +1,5 @@
 /**
- * A subscription with a deadline on the real testnet (Unreleased:
+ * A subscription with a deadline on the real testnet (2.8.0:
  * `openSubscription`'s `deadline` option). The deployed session lock, unchanged:
  * TESTNET_DEPLOYMENT (0x9007…) already reads a deadline in a subscription's args.
  *

@@ -13,6 +13,14 @@ and not yet reviewed as code. What was built, the deviations and the choices
 taken on the open decisions are in
 [deadline-revoke-impl-notes.md](deadline-revoke-impl-notes.md).
 
+Update, 17 Dec 2026: reviewed as code and deployed on testnet on 8 Dec
+(`0x900767d9…45652b`, 9,448 bytes, tx `0x33675bda…5360`), released for
+sessions in 2.7.0 (9 Dec) and for subscriptions in 2.8.0 (17 Dec). Every open
+decision is settled: 1-4 and 6-8 on 9 Dec as the code had them, 5 on 17 Dec
+(subscriptions take a deadline). Below, the design is kept as written on
+17 Nov: "today's" or "the current" binary there means `0xab41…`, testnet's
+deployment from 14 Oct to 8 Dec and now legacy.
+
 Proposed on CKBuilder-projects #51 (17 Nov 2026). Sources checked for this
 document: RFC 0017 (Transaction Since Precondition, `rfcs/0017-tx-valid-since`,
 read 17 Nov 2026), the CKB node's `SinceVerifier` and header verifier
@@ -806,7 +814,15 @@ as a session spend's 15,651 cycles. Measure, do not guess:
    done for the session spend, and check the sum against the node's figure.
 3. Report the binary size before and after (7,656 bytes today).
 
+Measured (17 Dec 2026): 9,448 bytes for `0x9007…` against 7,656 for `0xab41…`;
+a return 13,598 cycles on testnet (13,791 for a subscription's), a session
+spend 17,348 for the session lock on testnet, and the CKB-VM figures for 1, 4
+and 16 inputs; sources in the README, "Enforced by the real network".
+
 ## Open decisions
+
+As proposed on 17 Nov 2026. All are settled since: 1-4 and 6-8 on 9 Dec 2026
+as the code had them, 5 on 17 Dec (see its entry).
 
 1. Fee cap: constant 0.001 CKB in code, or a per-session field in args (8 more
    bytes, owner chooses)? Optionally also bound it by transaction size

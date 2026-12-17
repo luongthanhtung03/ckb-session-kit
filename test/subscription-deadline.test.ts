@@ -1,5 +1,5 @@
 /**
- * `openSubscription({ deadline })` (Unreleased): a subscription that ends on its
+ * `openSubscription({ deadline })` (2.8.0): a subscription that ends on its
  * own. The same checks as `openSession`'s `deadline` (test/deadline-library.test.ts),
  * with `periodBlocks` as the rate limit and no `expiresAt`; then every path a
  * subscription takes with deadline-length args (120 bytes, 168 with a token):

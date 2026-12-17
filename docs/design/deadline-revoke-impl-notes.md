@@ -7,9 +7,19 @@ and set as `TESTNET_DEPLOYMENT` on this branch; `0xab41…` moved to
 three library findings (L1-L3) are fixed, see "After the code review" below. Implements [deadline-revoke.md](deadline-revoke.md)
 as revised after [deadline-revoke-review.md](deadline-revoke-review.md). This
 file lists what was built, where the code departs from the design or settles
-something the design left open, and what needs a human decision. The design's
-"Plan" step 4 (an adversarial review of the code, then a testnet deploy with
-the maintainer's OK) has not happened.
+something the design left open, and what needed a human decision. When it was
+first written (before 8 Dec), the design's "Plan" step 4 (an adversarial review
+of the code, then a testnet deploy with the maintainer's OK) had not happened;
+both happened on 8 Dec (see "After the code review" and "Testnet run").
+
+Update, 17 Dec 2026: decision 5 below was reversed for 2.8.0:
+`openSubscription` takes a `deadline` (proven on testnet,
+[2026-12-17-smoke-subscription-deadline.log](../evidence/2026-12-17-smoke-subscription-deadline.log)),
+with the session lock unchanged. The deployed binary is still `0x9007…`
+(`npm run check:lock-hash`: 9,448 bytes, data hash equal to
+`deployment/testnet.json`). The sections below describe the branch as it was
+on 8 and 9 Dec; "the deployed binary" in those written before the deploy is
+`0xab41…`.
 
 ## The two binaries
 
@@ -121,8 +131,10 @@ As designed, with these points:
    Access ends as it does after a cancel (`ownerAfter` was already true for
    such a spend). `verifySubscription` reports `deadline` (`endsAt`, or
    `disabled`).
-10. **Deployment.** `TESTNET_DEPLOYMENT` is still `0xab41…` and
-    `TESTNET_LEGACY_DEPLOYMENTS` is unchanged. The code paths for a new
+10. **Deployment** (as built, before the 8 Dec deploy; since then
+    `TESTNET_DEPLOYMENT` is `0x9007…` and `0xab41…` the newest legacy entry).
+    `TESTNET_DEPLOYMENT` was still `0xab41…` and
+    `TESTNET_LEGACY_DEPLOYMENTS` unchanged. The code paths for a new
     deployment are there (allowlist, `assertDeadlineCapable`, legacy handling
     by code hash). The record itself is a marked TODO next to
     `DEADLINE_CAPABLE_BINARIES`. Until then `openSession({ deadline })` is
@@ -146,7 +158,7 @@ out of charges; a deadline can be added later without a new binary, since the
 | 2 | Epoch metric | refused (malformed: return path disabled) |
 | 3 | Batching sessions | none: R1, one session per return |
 | 4 | `openSession` default | off unless `deadline` is given |
-| 5 | Deadline in `openSubscription` | **not offered**. Reading paths (`verifySubscription`, payment check, `subscriptionLock`, status) accept 120/168-byte subscriptions, as the design's decoder table asks, but only under a deployment whose binary parses them (`deadlineLengthsParse`) |
+| 5 | Deadline in `openSubscription` | **not offered** in 2.7.0; **offered since 2.8.0** (decided 17 Dec 2026: `{ at }` or `{ block }`, `periodBlocks` at least 24). Reading paths (`verifySubscription`, payment check, `subscriptionLock`, status) accept 120/168-byte subscriptions, as the design's decoder table asks, but only under a deployment whose binary parses them (`deadlineLengthsParse`) |
 | 6 | Who runs a keeper for the demo | only `examples/keeper.ts`; the demo is unchanged |
 | 7 | Minimum `minInterval` with a deadline | 24 (`DEADLINE_MIN_INTERVAL`) |
 | 8 | `hash_type: "type"` deployments | refused for deadlines |
@@ -261,6 +273,11 @@ hash, and `0x9007…` is deployed. For the next contract change.
 
 ## Needs a human decision
 
+Status of this list on 17 Dec 2026: 1 done on 8 Dec (deployed, testnet checks
+run, see below), released in 2.7.0 on 9 Dec; 3 settled on 9 Dec (5 revisited on
+17 Dec, above); 4 done on 8 Dec (the independent code review, "After the code
+review"). 2 is as written on 8 Dec and was not re-checked here.
+
 1. **Deploying the new binary** (an outward action): with the maintainer's OK,
    deploy `0x9007…` to testnet. Then set `TESTNET_DEPLOYMENT` to it, move
    `0xab41…` into `TESTNET_LEGACY_DEPLOYMENTS`, update
@@ -296,8 +313,8 @@ Node testnet.ckb.dev 0.210.0, min_fee_rate 1000, min_rbf_rate 1500.
 - Cycles: return 13,598; session opens 1.63–1.65 M (whole transaction,
   mostly the funder's secp256k1).
 
-Item 1 under "Needs a human decision" is therefore done on testnet except the
-release; items 2 and 3 remain.
+Item 1 under "Needs a human decision" was therefore done on testnet on 8 Dec
+except the release (2.7.0, 9 Dec); items 2 and 3 remained that day.
 
 
 ### Cycles on testnet, replayed with ckb-cycle-tools 1.7.1

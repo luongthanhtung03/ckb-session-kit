@@ -89,8 +89,8 @@ export function deadlineLengthsParse(deployment: Pick<SessionLockDeployment, "co
  * returns the `DeadlineCapable` the args builders require
  * (docs/design/deadline-revoke.md, "Deadline-capable binaries").
  *
- * An allowlist, failing closed. Every binary without the return path (the
- * deployed 0xab41…, every legacy one, any other build) refuses those lengths
+ * An allowlist, failing closed. Every binary without the return path (every
+ * legacy one, 0xab41… included, any other build) refuses those lengths
  * with error 10 before its owner-mode check, so such a cell could never be
  * spent by anyone. So:
  *
