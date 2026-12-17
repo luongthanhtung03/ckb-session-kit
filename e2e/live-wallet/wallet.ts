@@ -169,6 +169,7 @@ export const test = base.extend<Fixtures>({
     });
     await use(page);
     if (errors.length) evidence(`page errors: ${errors.join(" | ")}`);
+    expect(errors.filter((e) => e.startsWith("uncaught:")), "uncaught errors in the page").toEqual([]);
   },
 });
 

@@ -1,5 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
 import { ccc } from "@ckb-ccc/core";
+import { demoToken } from "../../demo/app/tokens/token.js";
+import { tokenAmount } from "../../src/index.js";
 import { balanceOf, client, connect, evidence, expect, explorer, test, type nodeWallet } from "./wallet.js";
 
 /**
@@ -27,6 +29,18 @@ async function logged(page: Page, text: string | RegExp, timeout = 120_000): Pro
 async function noDenials(page: Page) {
   const denied = await page.locator("ul.log > li", { hasText: "DENY" }).allInnerTexts();
   expect(denied, "denied steps in the page log").toEqual([]);
+}
+
+/** Waits until the page says this transaction confirmed (it shows the hash shortened, as shared.tsx does). */
+const confirmed = (page: Page, hash: string | undefined) =>
+  expect(page.locator("ul.log > li", { hasText: `confirmed ${hash!.slice(0, 10)}…${hash!.slice(-8)}` })).toBeVisible({ timeout: 5 * 60_000 });
+
+/** Demo tokens in the wallet. */
+async function tokensOf(signer: ccc.Signer): Promise<bigint> {
+  const { script } = await signer.getRecommendedAddressObj();
+  let total = 0n;
+  for await (const c of client.findCellsByLock(script, await demoToken(client), true)) total += tokenAmount(c.outputData);
+  return total;
 }
 
 function tx(label: string, hash: string | undefined) {
@@ -85,7 +99,7 @@ async function recordButton(page: Page, selector: string) {
   await page.evaluate((sel) => {
     const seen: string[] = ((window as unknown as { __button: string[] }).__button = []);
     const look = () => {
-      const b = Array.from(document.querySelectorAll<HTMLButtonElement>(sel)).find((e) => /for [\d.]+ CKB|next payment|checking|waiting|signing/.test(e.innerText));
+      const b = Array.from(document.querySelectorAll<HTMLButtonElement>(sel)).find((e) => /run ⏎|for [\d.]+ (CKB|tokens)|next payment|checking|waiting|signing/.test(e.innerText));
       const now = b && `${b.innerText}${b.disabled ? " (disabled)" : " (enabled)"}`;
       if (now && now !== seen[seen.length - 1]) seen.push(now);
     };
@@ -242,4 +256,123 @@ test("/subscribe: return by 1 h, open, deadline in the status, cancel", async ({
   await expect(cancel).toBeHidden();
   await noDenials(page);
   await finish(wallet, before, sent);
+});
+
+test("/: return by 1 h, over-limit refused, pay once, countdown holds the button, RPC drop, close", async ({ page, wallet, sent }) => {
+  const before = await start(page, wallet, "/", "session", "close session", sent);
+  const address = (await wallet.signer.getRecommendedAddressObj()).toString();
+
+  // Paid to the wallet itself, the one recipient the lock allows, so the payment comes back too.
+  await page.getByLabel(/^--allow/).fill(address);
+  await row(page, "return by").getByRole("button", { name: "1 h" }).click();
+  await page.getByRole("button", { name: "set --interval 24" }).click();
+  await expect(page.locator(".cmdline", { hasText: "session open" })).toContainText(/--budget 400CKB --max 100CKB --expires 60m --interval 24 --allow \S+ --return-by 1h/);
+  await page.getByRole("button", { name: "open session (1 signature) ⏎" }).click();
+  const opened = tx("open", await logged(page, "session opened"));
+
+  const status = page.locator("section", { has: page.getByRole("heading", { name: "## session" }) });
+  await expectDeadlineRow(status);
+  await expect(row(status, "interval")).toContainText("24 blocks between spends");
+  await recordButton(page, "form button[type=submit]");
+  const run = page.locator("form button[type=submit]");
+  await expectCountdown(page, run, "after opening", opened);
+  await expectNeverEnabled(page, "before the first countdown");
+
+  // The node drops while the session waits: the status stays, and only what the user asked for reports it.
+  const balance = row(status, "balance").locator(".ok");
+  await expect(balance).toHaveText("400 CKB");
+  const nodes = /^https:\/\/testnet\.ckb(app)?\.dev\//;
+  await page.route(nodes, (r) => r.abort("connectionfailed"));
+  for (let i = 0; i < 2; i++) {
+    await page.waitForEvent("requestfailed", { predicate: (r) => r.postData()?.includes('"get_cells"') ?? false, timeout: 30_000 });
+    await page.waitForTimeout(5000); // past the rest of this poll's requests
+  }
+  await expect(balance).toHaveText("400 CKB");
+  const denied = page.locator("ul.log > li", { hasText: "DENY" });
+  await expect(denied).toHaveCount(0);
+  await row(status, "balance").getByRole("button", { name: "refresh" }).click();
+  await expect(denied).toHaveCount(1);
+  await expect(denied.first()).toContainText("Failed to fetch");
+  evidence(`  RPC dropped for two polls: balance still ${await balance.innerText()}, nothing logged; "refresh" clicked: ${(await denied.first().innerText()).trim()}`);
+  await page.unroute(nodes);
+  await expectCountdown(page, run, "after the RPC came back", opened);
+
+  await expect(run).toHaveText("run ⏎", { timeout: 10 * 60_000 });
+  await expect(page.getByLabel(/^--to/)).toHaveValue(address);
+  const count = sent.length;
+  await page.getByLabel(/^--amount/).fill("101");
+  await run.click();
+  await expect(denied).toHaveCount(2);
+  await expect(denied.first()).toContainText("refused in the browser, nothing signed");
+  expect(sent.length, "nothing sent for the refused payment").toBe(count);
+  evidence(`  pay 101 CKB (max 100): ${(await denied.first().innerText()).trim()}`);
+
+  await page.getByLabel(/^--amount/).fill("61");
+  await run.click();
+  const paid = tx("pay 61 CKB", await logged(page, "paid 61 CKB"));
+  await buttonStates(page); // the clicks and the signing
+  await confirmed(page, paid);
+  await expectCountdown(page, run, "after the payment", paid);
+  await expectNeverEnabled(page, "between the payment and its countdown");
+  await expect(balance).toHaveText("339 CKB");
+  await expectDeadlineRow(status);
+
+  await page.getByRole("button", { name: "close session" }).click();
+  tx("close: sweep", await logged(page, "session swept back to the owner", 5 * 60_000));
+  tx("close: key cell", await logged(page, "key cell returned to you", 5 * 60_000));
+  await expect(page.getByRole("heading", { name: "## open session" })).toBeVisible();
+  await expect(denied).toHaveCount(2);
+  await finish(wallet, before, sent);
+});
+
+test("/tokens: return by 1 h, pay once, countdown holds the button, close", async ({ page, wallet, sent }) => {
+  const before = await start(page, wallet, "/tokens", "pay-per-read in tokens", "close session", sent);
+  // As on /read: lock what an earlier run paid for.
+  await page.evaluate(() => localStorage.removeItem("ckb-session-kit:pay-per-read-tokens:unlocked"));
+  await page.reload();
+  await connect(page, wallet);
+
+  const held = await tokensOf(wallet.signer);
+  evidence(`  wallet holds ${held} demo tokens`);
+  if (held < 2n) {
+    await page.getByRole("button", { name: "mint demo tokens ⏎" }).click();
+    await confirmed(page, tx("mint 20 tokens", await logged(page, "minted 20 demo tokens")));
+  }
+  const inSession = held < 2n ? 20n : held < 20n ? held : 20n;
+
+  await row(page, "return by").getByRole("button", { name: "1 h" }).click();
+  await expect(page.locator(".cmdline", { hasText: "session open" })).toContainText(`--token ${inSession} --max 5`);
+  await expect(page.locator(".cmdline", { hasText: "session open" })).toContainText("--interval 24 --return-by 1h");
+  await page.getByRole("button", { name: "open session (1 signature) ⏎" }).click();
+  const opened = tx("open", await logged(page, `token session opened with ${inSession} units`));
+
+  const status = page.locator("section", { has: page.getByRole("heading", { name: "## session" }) });
+  await expectDeadlineRow(status);
+  await recordButton(page, "article button");
+  const read = page.getByRole("article").first().getByRole("button");
+  await expectCountdown(page, read, "after opening", opened);
+  await expectNeverEnabled(page, "before the first countdown");
+  await expect(row(status, "tokens").locator(".ok")).toHaveText(`${inSession}`);
+
+  await expect(read).toHaveText("read for 2 tokens ⏎", { timeout: 10 * 60_000 });
+  await read.click();
+  const paid = tx("pay 2 tokens", await logged(page, /paid 2 tokens for/));
+  await buttonStates(page); // the click and the signing
+  await confirmed(page, paid);
+  const waiting = page.getByRole("article").filter({ has: page.getByRole("button") }).first().getByRole("button");
+  await expectCountdown(page, waiting, "after the payment", paid);
+  await expectNeverEnabled(page, "between the payment and its countdown");
+  await expect(row(status, "tokens").locator(".ok")).toHaveText(`${inSession - 2n}`);
+  await logged(page, /server checked the token payment on-chain and released/, 5 * 60_000);
+  await expectDeadlineRow(status);
+
+  await page.getByRole("button", { name: "close session" }).click();
+  tx("close: sweep", await logged(page, "unspent tokens and CKB swept back to you", 5 * 60_000));
+  tx("close: key cell", await logged(page, "key cell returned to you", 5 * 60_000));
+  await expect(page.getByRole("heading", { name: "## open token session" })).toBeVisible();
+  await noDenials(page);
+  await finish(wallet, before, sent);
+  const left = await tokensOf(wallet.signer);
+  evidence(`  wallet holds ${left} demo tokens (2 paid), in a cell whose CKB is counted in the balance above`);
+  expect(left).toBe((held < 2n ? held + 20n : held) - 2n);
 });

@@ -9,9 +9,10 @@ Demo, docs, tests and scripts only: the library and the session lock are
 unchanged since 2.8.0.
 
 ### Added
-- `npm run e2e:live-wallet`: opt-in checks that drive /read, /place and
-  /subscribe on testnet with a test wallet, deadline and countdown included
-  (docs/evidence/2026-12-17-live-demo-deadline.log).
+- `npm run e2e:live-wallet`: opt-in checks that drive the session page, /read,
+  /tokens, /place and /subscribe on testnet with a test wallet, deadline and
+  countdown included (docs/evidence/2026-12-17-live-demo-deadline.log and
+  docs/evidence/2026-12-18-live-demo-all-pages.log).
 - docs/SECURITY-EVIDENCE.md covers the deadline return, the keeper and
   subscription deadlines.
 
@@ -20,6 +21,10 @@ unchanged since 2.8.0.
   the pay button stayed enabled. A cell is listed before its transaction has a
   block, and the page kept that first empty answer; it now asks again until the
   block is known.
+- Demo: a node that could not be reached during a page's own 10 s refresh gave an
+  uncaught "Failed to fetch". The page keeps what it last showed and the next poll
+  tries again. The session page's "refresh" button now says why it failed in the
+  page log.
 - `npm run evidence` failed on 2.8.0: it took returns that lost a race for
   missing transactions, and did not know the 14 Oct lock as a legacy one.
 - README and the security evidence described the previous lock binary (size,

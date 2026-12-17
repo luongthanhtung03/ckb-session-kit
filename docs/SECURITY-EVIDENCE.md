@@ -492,6 +492,11 @@ Error codes are from `enum Error` in `main.rs`. Each test name is in
   deadline spend and close as usual, not a return
   ([log](evidence/2026-12-17-live-demo-deadline.log); `npm run e2e:live-wallet`,
   opt-in, see `e2e/live-wallet/playwright.config.ts`).
+  On 18 Dec the same on all five pages that offer a deadline, the session page
+  and /tokens added: on the session page a payment above max/tx was refused in
+  the browser with nothing sent, then 61 CKB paid to the one allowed recipient;
+  on /tokens 2 demo tokens paid from a token session
+  ([log](evidence/2026-12-18-live-demo-all-pages.log)).
 - **CKB-VM and library tests** ([`test/subscription-deadline.test.ts`](../test/subscription-deadline.test.ts),
   every transaction the library builds run through the deployed binary): "a
   charge before the deadline: the price to payTo, the change under the same

@@ -12,7 +12,7 @@ import { defineConfig, devices } from "@playwright/test";
  * Playwright starts `next start` on LIVE_PORT (default 3488) for the run and
  * stops it afterwards. The wallet is injected by the test (wallet.ts); the demo
  * itself is the production build, unchanged. Each scenario waits out the
- * deadline's 24-block rate limit, so a run takes 10–15 minutes.
+ * deadline's 24-block rate limit, so a run takes about 25 minutes.
  */
 if (process.env.LIVE_WALLET !== "1") {
   throw new Error("e2e/live-wallet spends testnet CKB: set LIVE_WALLET=1 (and SMOKE_KEY_FILE) to run it");

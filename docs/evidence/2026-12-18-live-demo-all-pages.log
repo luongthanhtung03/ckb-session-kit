@@ -1,0 +1,96 @@
+> npm run e2e:live-wallet (2026-12-18 00:20-00:39 GMT+7, CKB testnet; production build of the demo at 245143c; 5 passed)
+Before this run, the two new scenarios were tried alone: /tokens passed (it minted the 20 demo tokens used here,
+0x690181c50a2fc8db63d9a7c6b8d2210f1654b5044dd3c22ac9f067580508362f); the session page first stopped on a wrong selector
+in the test, before opening anything, then passed. Their sessions are closed too:
+  /tokens 0x32ee8c1626a321addcb2950f416a9c8c6ad349ddff93100696255d19d746eed2
+  / 0x5605684231ff60c6bc89a3ca5ce24d4397c1e3de129cb2ec7f16ef740934a998
+After this run no session cell is left for this owner and every session key cell is spent (checked on chain).
+"page errors" below: the 402s are the server refusing the notes until the subscription's opening is committed; the
+ERR_CONNECTION_FAILED ones are the RPC drop the session page scenario makes on purpose.
+Correction to the last line: the 142 CKB of the wallet's token cell IS counted in the balance (the test's text is fixed).
+
+2026-12-17T17:20:18.560Z --- pay-per-read: /read
+2026-12-17T17:20:25.200Z   wallet ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqf3zkscv3acyhndwm4h4pujvfk266l5kwqy0z494 · 296273.76038438 CKB
+2026-12-17T17:20:30.270Z   open: 0xa90de56ec21af1465e29c013dfde5bb0bf0e042d247353f876e0c9a490884875 https://testnet.explorer.nervos.org/transaction/0xa90de56ec21af1465e29c013dfde5bb0bf0e042d247353f876e0c9a490884875
+2026-12-17T17:20:30.290Z   status row "return by": 18 Dec 2026, 01:20 GMT+7
+2026-12-17T17:20:52.271Z   countdown after opening: "next payment in 24 blocks (~4 min)", button disabled; cell from block 23418952, page tip 23418952
+2026-12-17T17:20:52.280Z   button before the first countdown: waiting for the last payment… (disabled) -> next payment in 24 blocks (~4 min) (disabled)
+2026-12-17T17:24:12.844Z   pay 1 CKB: 0x171d7b64edbbf8dbc71d2a768e96c3727b02db1bcceccc0877c91284611423de https://testnet.explorer.nervos.org/transaction/0x171d7b64edbbf8dbc71d2a768e96c3727b02db1bcceccc0877c91284611423de
+2026-12-17T17:25:11.038Z   countdown after the payment: "next payment in 25 blocks (~4 min)", button disabled; cell from block 23418980, page tip 23418979
+2026-12-17T17:25:11.047Z   button between the payment and its countdown: waiting for the last payment… (disabled) -> checking the rate limit… (disabled) -> next payment in 25 blocks (~4 min) (disabled)
+2026-12-17T17:25:11.391Z   status row "return by": 18 Dec 2026, 01:20 GMT+7
+2026-12-17T17:25:13.308Z   close: sweep: 0xc4230695477ae82725533b1375fc2605d6caaf76113d85cf31af9c637fc5c580 https://testnet.explorer.nervos.org/transaction/0xc4230695477ae82725533b1375fc2605d6caaf76113d85cf31af9c637fc5c580
+2026-12-17T17:25:13.328Z   close: key cell: 0x7fde6c57b2a081b2abb59a2b2e872850b94b9b2f5b7af554e2a2b0cfbe49802e https://testnet.explorer.nervos.org/transaction/0x7fde6c57b2a081b2abb59a2b2e872850b94b9b2f5b7af554e2a2b0cfbe49802e
+2026-12-17T17:25:13.641Z   committed 0xa90de56ec21af1465e29c013dfde5bb0bf0e042d247353f876e0c9a490884875 in block 23418952
+2026-12-17T17:25:13.930Z   committed 0x171d7b64edbbf8dbc71d2a768e96c3727b02db1bcceccc0877c91284611423de in block 23418980
+2026-12-17T17:25:34.825Z   committed 0xc4230695477ae82725533b1375fc2605d6caaf76113d85cf31af9c637fc5c580 in block 23418984
+2026-12-17T17:25:35.101Z   committed 0x7fde6c57b2a081b2abb59a2b2e872850b94b9b2f5b7af554e2a2b0cfbe49802e in block 23418984
+2026-12-17T17:25:35.850Z   wallet now 296272.75989698 CKB · cost 1.0004874 CKB (payments + fees)
+2026-12-17T17:25:37.085Z --- place: /place
+2026-12-17T17:25:43.722Z   wallet ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqf3zkscv3acyhndwm4h4pujvfk266l5kwqy0z494 · 296272.75989698 CKB
+2026-12-17T17:25:45.864Z   open: 0x52ffc786322c52374791cecb70823da92f57120e5f68ef1f1c0b093474ba9b74 https://testnet.explorer.nervos.org/transaction/0x52ffc786322c52374791cecb70823da92f57120e5f68ef1f1c0b093474ba9b74
+2026-12-17T17:25:45.898Z   status row "return by": 18 Dec 2026, 01:25 GMT+7
+2026-12-17T17:25:46.024Z   painted square (2, 0)
+2026-12-17T17:26:08.501Z   countdown after opening: "next payment in 25 blocks (~4 min)", button disabled; cell from block 23418989, page tip 23418988
+2026-12-17T17:26:08.519Z   button before the first countdown: waiting for the last payment… (disabled) -> next payment in 25 blocks (~4 min) (disabled)
+2026-12-17T17:28:36.755Z   commit 1 pixel: 0x768978133506cdbd99ca6528e62d30584f67cf272aa59a8167f66bd2447712b0 https://testnet.explorer.nervos.org/transaction/0x768978133506cdbd99ca6528e62d30584f67cf272aa59a8167f66bd2447712b0
+2026-12-17T17:29:22.833Z   countdown after the commit: "next payment in 24 blocks (~4 min)", button disabled; cell from block 23419018, page tip 23419018
+2026-12-17T17:29:22.843Z   button between the commit and its countdown: waiting for the last payment… (disabled) -> next payment in 25 blocks (~4 min) (disabled) -> next payment in 24 blocks (~4 min) (disabled)
+2026-12-17T17:29:22.868Z   status row "return by": 18 Dec 2026, 01:25 GMT+7
+2026-12-17T17:29:25.462Z   close: sweep: 0x4e2d7aceae66f3b0b1aba9df47cd4908d718eadd04f6ea81d32166ea6d1e7972 https://testnet.explorer.nervos.org/transaction/0x4e2d7aceae66f3b0b1aba9df47cd4908d718eadd04f6ea81d32166ea6d1e7972
+2026-12-17T17:29:25.503Z   close: key cell: 0x3eb61c138e4d4e47bee72b8bc533e27159ed84085d8d7e4ae44990b853bbd583 https://testnet.explorer.nervos.org/transaction/0x3eb61c138e4d4e47bee72b8bc533e27159ed84085d8d7e4ae44990b853bbd583
+2026-12-17T17:29:25.828Z   committed 0x52ffc786322c52374791cecb70823da92f57120e5f68ef1f1c0b093474ba9b74 in block 23418989
+2026-12-17T17:29:26.148Z   committed 0x768978133506cdbd99ca6528e62d30584f67cf272aa59a8167f66bd2447712b0 in block 23419018
+2026-12-17T17:29:42.456Z   committed 0x4e2d7aceae66f3b0b1aba9df47cd4908d718eadd04f6ea81d32166ea6d1e7972 in block 23419021
+2026-12-17T17:29:42.723Z   committed 0x3eb61c138e4d4e47bee72b8bc533e27159ed84085d8d7e4ae44990b853bbd583 in block 23419021
+2026-12-17T17:29:43.447Z   wallet now 296272.65942158 CKB · cost 0.1004754 CKB (payments + fees)
+2026-12-17T17:29:44.674Z --- subscribe: /subscribe
+2026-12-17T17:29:50.894Z   wallet ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqf3zkscv3acyhndwm4h4pujvfk266l5kwqy0z494 · 296272.65942158 CKB
+2026-12-17T17:29:53.949Z   open: 0xe19374d138d81f8b99613633ceb219166cf9f3076581d95bea041f4f199ffa7e https://testnet.explorer.nervos.org/transaction/0xe19374d138d81f8b99613633ceb219166cf9f3076581d95bea041f4f199ffa7e
+2026-12-17T17:29:53.965Z   status row "return by": 18 Dec 2026, 01:29 GMT+7
+2026-12-17T17:30:26.907Z   state: ● paid up · 60 blocks left in this period
+2026-12-17T17:30:28.343Z   cancel: 0x5581c82f3973b9c082fb5fcfa2e98be7b4f0cc6af8336e8cf95cceb6fcf877b4 https://testnet.explorer.nervos.org/transaction/0x5581c82f3973b9c082fb5fcfa2e98be7b4f0cc6af8336e8cf95cceb6fcf877b4
+2026-12-17T17:30:28.960Z   committed 0xe19374d138d81f8b99613633ceb219166cf9f3076581d95bea041f4f199ffa7e in block 23419026
+2026-12-17T17:30:42.881Z   committed 0x5581c82f3973b9c082fb5fcfa2e98be7b4f0cc6af8336e8cf95cceb6fcf877b4 in block 23419029
+2026-12-17T17:30:43.565Z   wallet now 296270.65916418 CKB · cost 2.0002574 CKB (payments + fees)
+2026-12-17T17:30:43.566Z page errors: console.error: Failed to load resource: the server responded with a status of 402 (Payment Required) | console.error: Failed to load resource: the server responded with a status of 402 (Payment Required)
+2026-12-17T17:30:44.771Z --- session: /
+2026-12-17T17:30:51.421Z   wallet ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqf3zkscv3acyhndwm4h4pujvfk266l5kwqy0z494 · 296270.65916418 CKB
+2026-12-17T17:30:54.067Z   open: 0x6530908a9bbdff646df2bc8b11b15ea4629c73bdf978c0bcbd24de8913bc7a3b https://testnet.explorer.nervos.org/transaction/0x6530908a9bbdff646df2bc8b11b15ea4629c73bdf978c0bcbd24de8913bc7a3b
+2026-12-17T17:30:54.081Z   status row "return by": 18 Dec 2026, 01:30 GMT+7
+2026-12-17T17:31:05.766Z   countdown after opening: "next payment in 25 blocks (~4 min)", button disabled; cell from block 23419035, page tip 23419034
+2026-12-17T17:31:05.773Z   button before the first countdown: waiting for the last payment… (disabled) -> checking the rate limit… (disabled) -> next payment in 25 blocks (~4 min) (disabled)
+2026-12-17T17:31:28.702Z   RPC dropped for two polls: balance still 400 CKB, nothing logged; "refresh" clicked: [00:31:28] DENY failed: Failed to fetch
+2026-12-17T17:31:34.060Z   countdown after the RPC came back: "next payment in 22 blocks (~4 min)", button disabled; cell from block 23419035, page tip 23419037
+2026-12-17T17:33:58.081Z   pay 101 CKB (max 100): [00:33:58] DENY refused by session scope: amount exceeds maxPerTx (100 CKB) · refused in the browser, nothing signed
+2026-12-17T17:34:00.033Z   pay 61 CKB: 0x093d13193c4f1aca7dadc3cbe4ae81ff966e71d77d521facf14ad113478d6836 https://testnet.explorer.nervos.org/transaction/0x093d13193c4f1aca7dadc3cbe4ae81ff966e71d77d521facf14ad113478d6836
+2026-12-17T17:34:21.858Z   countdown after the payment: "next payment in 23 blocks (~4 min)", button disabled; cell from block 23419062, page tip 23419063
+2026-12-17T17:34:21.863Z   button between the payment and its countdown: waiting for the last payment… (disabled) -> checking the rate limit… (disabled) -> next payment in 25 blocks (~4 min) (disabled) -> next payment in 23 blocks (~4 min) (disabled)
+2026-12-17T17:34:21.885Z   status row "return by": 18 Dec 2026, 01:30 GMT+7
+2026-12-17T17:34:23.811Z   close: sweep: 0x4c8d3b11431d59c2efd502cc70e69985f217f1bddae7a820b656801ffc8fcbac https://testnet.explorer.nervos.org/transaction/0x4c8d3b11431d59c2efd502cc70e69985f217f1bddae7a820b656801ffc8fcbac
+2026-12-17T17:34:23.844Z   close: key cell: 0x2f45167dd38d911a4f4943efd7d6084bb561aea1bde233050b2b5beaea8fdcbf https://testnet.explorer.nervos.org/transaction/0x2f45167dd38d911a4f4943efd7d6084bb561aea1bde233050b2b5beaea8fdcbf
+2026-12-17T17:34:24.151Z   committed 0x6530908a9bbdff646df2bc8b11b15ea4629c73bdf978c0bcbd24de8913bc7a3b in block 23419035
+2026-12-17T17:34:24.417Z   committed 0x093d13193c4f1aca7dadc3cbe4ae81ff966e71d77d521facf14ad113478d6836 in block 23419062
+2026-12-17T17:34:54.160Z   committed 0x4c8d3b11431d59c2efd502cc70e69985f217f1bddae7a820b656801ffc8fcbac in block 23419067
+2026-12-17T17:34:54.416Z   committed 0x2f45167dd38d911a4f4943efd7d6084bb561aea1bde233050b2b5beaea8fdcbf in block 23419067
+2026-12-17T17:34:54.941Z   wallet now 296270.65869098 CKB · cost 0.0004732 CKB (payments + fees)
+2026-12-17T17:34:54.941Z page errors: console.error: Failed to load resource: net::ERR_CONNECTION_FAILED | console.error: Failed to load resource: net::ERR_CONNECTION_FAILED | console.error: Failed to load resource: net::ERR_CONNECTION_FAILED | console.error: Failed to load resource: net::ERR_CONNECTION_FAILED | console.error: Failed to load resource: net::ERR_CONNECTION_FAILED | console.error: Failed to load resource: net::ERR_CONNECTION_FAILED | console.error: Failed to load resource: net::ERR_CONNECTION_FAILED | console.error: Failed to load resource: net::ERR_CONNECTION_FAILED | console.error: Failed to load resource: net::ERR_CONNECTION_FAILED | console.error: Failed to load resource: net::ERR_CONNECTION_FAILED | console.error: Failed to load resource: net::ERR_CONNECTION_FAILED | console.error: Failed to load resource: net::ERR_CONNECTION_FAILED | console.error: Failed to load resource: net::ERR_CONNECTION_FAILED | console.error: Failed to load resource: net::ERR_CONNECTION_FAILED | console.error: Failed to load resource: net::ERR_CONNECTION_FAILED | console.error: Failed to load resource: net::ERR_CONNECTION_FAILED | console.error: Failed to load resource: net::ERR_CONNECTION_FAILED | console.error: Failed to load resource: net::ERR_CONNECTION_FAILED
+2026-12-17T17:34:56.203Z --- pay-per-read in tokens: /tokens
+2026-12-17T17:35:02.768Z   wallet ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqf3zkscv3acyhndwm4h4pujvfk266l5kwqy0z494 · 296270.65869098 CKB
+2026-12-17T17:35:05.453Z   wallet holds 18 demo tokens
+2026-12-17T17:35:08.553Z   open: 0x38ff86c72fce7f377e2c5a8c456e9b886068fd2961266558355d92a45289f2e4 https://testnet.explorer.nervos.org/transaction/0x38ff86c72fce7f377e2c5a8c456e9b886068fd2961266558355d92a45289f2e4
+2026-12-17T17:35:08.572Z   status row "return by": 18 Dec 2026, 01:35 GMT+7
+2026-12-17T17:35:27.293Z   countdown after opening: "next payment in 26 blocks (~4 min)", button disabled; cell from block 23419072, page tip 23419070
+2026-12-17T17:35:27.302Z   button before the first countdown: waiting for the last payment… (disabled) -> checking the rate limit… (disabled) -> next payment in 26 blocks (~4 min) (disabled)
+2026-12-17T17:38:20.068Z   pay 2 tokens: 0x891c59b931dde936e39f8ead0e7af9082cada587a540720e397970f0a021b8be https://testnet.explorer.nervos.org/transaction/0x891c59b931dde936e39f8ead0e7af9082cada587a540720e397970f0a021b8be
+2026-12-17T17:38:42.962Z   countdown after the payment: "next payment in 24 blocks (~4 min)", button disabled; cell from block 23419100, page tip 23419100
+2026-12-17T17:38:42.976Z   button between the payment and its countdown: waiting for the last payment… (disabled) -> next payment in 24 blocks (~4 min) (disabled)
+2026-12-17T17:38:44.391Z   status row "return by": 18 Dec 2026, 01:35 GMT+7
+2026-12-17T17:38:47.364Z   close: sweep: 0xc3ca050f1d372050a22daa2d82d276979f7048d9d097dc9cdc2fce21bb704fd1 https://testnet.explorer.nervos.org/transaction/0xc3ca050f1d372050a22daa2d82d276979f7048d9d097dc9cdc2fce21bb704fd1
+2026-12-17T17:38:47.387Z   close: key cell: 0x5a53358b1868a74eff3c25bde5911c6e7fbf9a20b2306c79cd03af87024c64be https://testnet.explorer.nervos.org/transaction/0x5a53358b1868a74eff3c25bde5911c6e7fbf9a20b2306c79cd03af87024c64be
+2026-12-17T17:38:48.025Z   committed 0x38ff86c72fce7f377e2c5a8c456e9b886068fd2961266558355d92a45289f2e4 in block 23419072
+2026-12-17T17:38:48.291Z   committed 0x891c59b931dde936e39f8ead0e7af9082cada587a540720e397970f0a021b8be in block 23419100
+2026-12-17T17:38:59.944Z   committed 0xc3ca050f1d372050a22daa2d82d276979f7048d9d097dc9cdc2fce21bb704fd1 in block 23419103
+2026-12-17T17:39:00.217Z   committed 0x5a53358b1868a74eff3c25bde5911c6e7fbf9a20b2306c79cd03af87024c64be in block 23419103
+2026-12-17T17:39:00.936Z   wallet now 296270.65805838 CKB · cost 0.0006326 CKB (payments + fees)
+2026-12-17T17:39:01.202Z   wallet holds 16 demo tokens (2 paid); their cell's CKB is not in the balance above
