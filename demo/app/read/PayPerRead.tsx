@@ -4,6 +4,7 @@ import { ccc, useCcc, useSigner } from "@ckb-ccc/connector-react";
 import {
   closeSession,
   createSession,
+  DEADLINE_MIN_INTERVAL,
   findSessionCells,
   indexedDbStore,
   isActive,
@@ -18,6 +19,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { deployment, sessionDeployment } from "../deployments";
 import {
   ckb,
+  DeadlineRow,
   claimWithRetry,
   describeClose,
   describeFailure,
@@ -30,9 +32,11 @@ import {
   neverSent,
   openKept,
   paymentState,
+  ReturnByPicker,
   short,
   type LogEntry,
 } from "../shared";
+import { DEADLINE_CELL_EXTRA, openWith, returnByMs, type ReturnBy } from "../deadline";
 import { Prompt, Terminal } from "../Terminal";
 import { ARTICLES } from "./articles";
 import { CREATOR, memoLabel, PRICE } from "./config";
@@ -98,6 +102,7 @@ export default function PayPerRead() {
   const [unlocked, setUnlocked] = useState<Unlocked>({});
   const [pending, setPending] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [returnBy, setReturnBy] = useState<ReturnBy>("off");
   const [log, setLog] = useState<LogEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [now, setNow] = useState(new Date());
@@ -261,7 +266,9 @@ export default function PayPerRead() {
   }, [session, unlocked, pending, client]);
 
   const active = session?.onchain && isActive(session, now);
-  const spendable = cells ? (cells.balance > CELL_RESERVE ? cells.balance - CELL_RESERVE : 0n) : undefined;
+  // A deadline in the args makes the session cell 8 bytes (8 CKB) bigger.
+  const reserve = CELL_RESERVE + (session?.onchain?.deadline !== undefined ? DEADLINE_CELL_EXTRA : 0n);
+  const spendable = cells ? (cells.balance > reserve ? cells.balance - reserve : 0n) : undefined;
   const isOwner = Boolean(
     session?.onchain && ownerLockHash && ccc.Script.from(session.onchain.ownerLock).hash() === ownerLockHash,
   );
@@ -270,14 +277,20 @@ export default function PayPerRead() {
     if (!signer) return;
     setBusy(true);
     try {
+      // A return-by deadline needs a rate limit of at least DEADLINE_MIN_INTERVAL blocks (openSession).
+      const { expiresAt, deadline } = openWith(returnBy, Date.now(), 60 * 60_000);
       const draft = createSession({
-        expiresAt: new Date(Date.now() + 60 * 60_000),
+        expiresAt,
         scope: { maxPerTx: MAX_PER_TX, recipients: [CREATOR] },
       });
       push({ level: "info", text: "waiting for your wallet to sign the funding transaction…" });
       // Saved before the funds are sent: a key that exists nowhere would lose them.
       const opened = await openKept(client, store, draft, (beforeSend) =>
-        openSession(signer, draft, deployment, { budget: BUDGET, beforeSend }),
+        openSession(signer, draft, deployment, {
+          budget: BUDGET,
+          beforeSend,
+          ...(deadline && { deadline, minInterval: DEADLINE_MIN_INTERVAL }),
+        }),
       );
       setSession(opened.session);
       setPending(opened.txHash);
@@ -427,12 +440,21 @@ export default function PayPerRead() {
             <h2>open reading session</h2>
             <Prompt path="~">
               session open --budget 200CKB --max 5CKB --allow {short(CREATOR)} --expires 60m
+              {returnByMs(returnBy) !== undefined && ` --interval ${DEADLINE_MIN_INTERVAL} --return-by ${returnBy}`}
             </Prompt>
             <p className="hint">
               # 200 CKB into the session (153 stay as the cell&apos;s own storage, 47 are spendable) plus a
               ~62–64 CKB key cell for fees (sized to your wallet&apos;s lock). Everything unspent comes back when
               you close. Needs ~265 testnet CKB: <a href="https://faucet.nervos.org/">faucet</a>.
             </p>
+            <ReturnByPicker value={returnBy} onChange={setReturnBy} disabled={busy} />
+            {returnByMs(returnBy) !== undefined && (
+              <p className="hint">
+                # with a deadline the session cell holds {ckb(DEADLINE_CELL_EXTRA)} more (161 stay as its storage), and
+                the lock needs {DEADLINE_MIN_INTERVAL.toString()} blocks (~3–4 min) between reads: after each one, the next waits.
+                The key cell (fees) still comes back only when you close.
+              </p>
+            )}
             <button disabled={!signer || busy} onClick={openReading}>
               {!signer ? "connect a wallet first" : busy ? "waiting for wallet…" : "open session (1 signature) ⏎"}
             </button>
@@ -455,6 +477,7 @@ export default function PayPerRead() {
                 <span className="ok">{spendable === undefined ? "…" : ckb(spendable)}</span>
                 <span className="dim"> · {spendable === undefined ? "…" : (spendable / PRICE).toString()} reads left</span>
               </dd>
+              <DeadlineRow deadline={session.onchain.deadline} now={now} />
               <dt>fees</dt>
               <dd>{cells ? ckb(cells.feeBalance) : "…"} <span className="dim">in the key cell</span></dd>
             </dl>

@@ -5,6 +5,7 @@ import {
   applyPlacements,
   closeSession,
   createSession,
+  DEADLINE_MIN_INTERVAL,
   encodePlacement,
   findSessionCells,
   indexedDbStore,
@@ -23,6 +24,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { deployment, sessionDeployment } from "../deployments";
 import {
   ckb,
+  DeadlineRow,
   describeClose,
   describeFailure,
   explorerAddr,
@@ -34,9 +36,11 @@ import {
   neverSent,
   openKept,
   paymentState,
+  ReturnByPicker,
   short,
   type LogEntry,
 } from "../shared";
+import { DEADLINE_CELL_EXTRA, openWith, returnByMs, type ReturnBy } from "../deadline";
 import { Prompt, Terminal } from "../Terminal";
 import { emptyScan, scanBoard, type BoardScan } from "./chain";
 import { BOARD, BOARD_READY, PALETTE, PLACE } from "./config";
@@ -72,6 +76,7 @@ export default function Place() {
   const [pinned, setPinned] = useState<number>();
   const [pending, setPending] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [returnBy, setReturnBy] = useState<ReturnBy>("off");
   const [log, setLog] = useState<LogEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [now, setNow] = useState(new Date());
@@ -201,7 +206,9 @@ export default function Place() {
   const lastBlock = scan.placements.reduce((m, p) => (p.blockNumber > m ? p.blockNumber : m), 0n);
 
   const active = session?.onchain && isActive(session, now);
-  const spendable = cells ? (cells.balance > CELL_RESERVE ? cells.balance - CELL_RESERVE : 0n) : undefined;
+  // A deadline in the args makes the session cell 8 bytes (8 CKB) bigger.
+  const reserve = CELL_RESERVE + (session?.onchain?.deadline !== undefined ? DEADLINE_CELL_EXTRA : 0n);
+  const spendable = cells ? (cells.balance > reserve ? cells.balance - reserve : 0n) : undefined;
   const cost = placementPrice(drafts.length, PLACE);
   const isOwner = Boolean(
     session?.onchain && ownerLockHash && ccc.Script.from(session.onchain.ownerLock).hash() === ownerLockHash,
@@ -231,14 +238,20 @@ export default function Place() {
     if (!signer) return;
     setBusy(true);
     try {
+      // A return-by deadline needs a rate limit of at least DEADLINE_MIN_INTERVAL blocks (openSession).
+      const { expiresAt, deadline } = openWith(returnBy, Date.now(), 60 * 60_000);
       const draft = createSession({
-        expiresAt: new Date(Date.now() + 60 * 60_000),
+        expiresAt,
         scope: { maxPerTx: MAX_PER_TX, recipients: [BOARD] },
       });
       push({ level: "info", text: "waiting for your wallet to sign the funding transaction…" });
       // Saved before the funds are sent: a key that exists nowhere would lose them.
       const opened = await openKept(client, store, draft, (beforeSend) =>
-        openSession(signer, draft, deployment, { budget: BUDGET, beforeSend }),
+        openSession(signer, draft, deployment, {
+          budget: BUDGET,
+          beforeSend,
+          ...(deadline && { deadline, minInterval: DEADLINE_MIN_INTERVAL }),
+        }),
       );
       setSession(opened.session);
       setPending(opened.txHash);
@@ -382,12 +395,21 @@ export default function Place() {
             <h2>open painting session</h2>
             <Prompt path="~">
               session open --budget 200CKB --max {ccc.fixedPointToString(MAX_PER_TX)}CKB --allow {short(BOARD)} --expires 60m
+              {returnByMs(returnBy) !== undefined && ` --interval ${DEADLINE_MIN_INTERVAL} --return-by ${returnBy}`}
             </Prompt>
             <p className="hint">
               # 200 CKB into the session (153 stay as the cell&apos;s own storage, 47 are spendable: 470 pixels)
               plus a ~62–64 CKB key cell for fees (sized to your wallet&apos;s lock). Everything unspent comes back
               when you close. Needs ~265 testnet CKB: <a href="https://faucet.nervos.org/">faucet</a>.
             </p>
+            <ReturnByPicker value={returnBy} onChange={setReturnBy} disabled={busy} />
+            {returnByMs(returnBy) !== undefined && (
+              <p className="hint">
+                # with a deadline the session cell holds {ckb(DEADLINE_CELL_EXTRA)} more (161 stay as its storage), and
+                the lock needs {DEADLINE_MIN_INTERVAL.toString()} blocks (~3–4 min) between pixel commits: after each one, the next waits.
+                The key cell (fees) still comes back only when you close.
+              </p>
+            )}
             <button disabled={!signer || busy || !BOARD_READY} onClick={openPainting}>
               {!BOARD_READY
                 ? "board not set up yet"
@@ -419,6 +441,7 @@ export default function Place() {
                   · {spendable === undefined ? "…" : (spendable / PLACE.price).toString()} pixels left
                 </span>
               </dd>
+              <DeadlineRow deadline={session.onchain.deadline} now={now} />
               <dt>fees</dt>
               <dd>
                 {cells ? ckb(cells.feeBalance) : "…"} <span className="dim">in the key cell</span>
