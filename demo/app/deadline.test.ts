@@ -4,12 +4,24 @@ import {
   DEADLINE_MIN_INTERVAL,
   deadlineOf,
   openSession,
+  openSubscription,
   SessionPolicyError,
   type SessionLockDeployment,
 } from "ckb-session-kit";
 import { describe, expect, it } from "vitest";
 import deploymentJson from "../../deployment/testnet.json";
-import { openWith, RETURN_BY, returnByMs, returnByProblem, showDeadline, type ReturnBy } from "./deadline";
+import {
+  openWith,
+  parseDeadline,
+  RETURN_BY,
+  returnByMs,
+  returnByProblem,
+  showDeadline,
+  subscribeWith,
+  subscriptionReturnByProblem,
+  type ReturnBy,
+} from "./deadline";
+import { BUDGET, CHARGER, PAY_TO, PERIOD_BLOCKS, PRICE } from "./subscribe/config";
 
 const deployment = deploymentJson as SessionLockDeployment;
 const PAST_CHECKS = "past the deadline checks";
@@ -84,5 +96,54 @@ describe("the demo's return-by choice", () => {
     expect(showDeadline(since, new Date(base + 25 * 60 * 60_000))).toMatchObject({ kind: "time", passed: true });
     expect(showDeadline(1000n, new Date(base))).toMatchObject({ kind: "block", block: 1000n });
     expect(showDeadline(0n, new Date(base)).kind).toBe("malformed");
+  });
+});
+
+/** What openSubscription says to a choice the way the subscribe page passes it. */
+async function subscriptionVerdict(choice: ReturnBy, periodBlocks: bigint): Promise<"accepted" | string> {
+  const { deadline } = subscribeWith(choice, Date.now());
+  try {
+    await openSubscription(owner, deployment, {
+      charger: CHARGER,
+      payTo: PAY_TO,
+      price: PRICE,
+      periodBlocks,
+      budget: BUDGET,
+      ...(deadline && { deadline }),
+      onWarning: () => undefined,
+    });
+  } catch (e) {
+    if (e instanceof Error && e.message === PAST_CHECKS) return "accepted";
+    if (e instanceof SessionPolicyError) return e.reason ?? e.message;
+    throw e;
+  }
+  throw new Error("openSubscription returned with a wallet that cannot sign");
+}
+
+describe("the subscribe page's return-by choice", () => {
+  for (const period of [1n, DEADLINE_MIN_INTERVAL - 1n, DEADLINE_MIN_INTERVAL, PERIOD_BLOCKS]) {
+    for (const { id } of RETURN_BY) {
+      it(`${id} with a period of ${period} blocks: the page and openSubscription agree`, async () => {
+        const problem = subscriptionReturnByProblem(id, period);
+        expect(await subscriptionVerdict(id, period)).toBe(problem === undefined ? "accepted" : "deadline-terms");
+      });
+    }
+  }
+
+  it("the page's fixed period (60 blocks) takes every choice; off writes no deadline", () => {
+    for (const { id } of RETURN_BY) expect(subscriptionReturnByProblem(id, PERIOD_BLOCKS)).toBeUndefined();
+    expect(subscribeWith("off", Date.now())).toEqual({});
+    const at = Date.now();
+    expect(subscribeWith("1h", at)).toEqual({ deadline: { at: new Date(at + 60 * 60_000) } });
+  });
+
+  it("a request's deadline: absent, a well-formed since, or refused", () => {
+    expect(parseDeadline(undefined)).toBeUndefined();
+    expect(parseDeadline("1000")).toBe(1000n);
+    const since = ((2n << 61n) | 1_800_000_000n).toString();
+    expect(parseDeadline(since)).toBe(BigInt(since));
+    for (const bad of ["0", "-1", "1e3", "0x10", 1000, (1n << 64n).toString(), ((1n << 63n) | 5n).toString(), ""]) {
+      expect(parseDeadline(bad)).toBeNull();
+    }
   });
 });

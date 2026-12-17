@@ -7,8 +7,17 @@ import { CHARGER, PAY_TO, PERIOD_BLOCKS, PRICE, TOKEN_PRICE } from "./config";
 export type Asset = "ckb" | "token";
 export const isAsset = (v: unknown): v is Asset => v === "ckb" || v === "token";
 
-/** This demo's subscription for a subscriber: the terms are fixed, only the subscriber and the asset vary. */
-export async function termsFor(client: ccc.Client, subscriberLockHash: ccc.Hex, asset: Asset = "ckb"): Promise<Subscription> {
+/**
+ * This demo's subscription for a subscriber: the terms are fixed, only the
+ * subscriber, the asset and the deadline (raw since, when the opening chose a
+ * return-by time) vary.
+ */
+export async function termsFor(
+  client: ccc.Client,
+  subscriberLockHash: ccc.Hex,
+  asset: Asset = "ckb",
+  deadline?: bigint,
+): Promise<Subscription> {
   const [charger, payTo] = await Promise.all([CHARGER, PAY_TO].map((a) => ccc.Address.fromString(a, client)));
   const token = asset === "token" ? await demoToken(client) : undefined;
   return {
@@ -18,6 +27,7 @@ export async function termsFor(client: ccc.Client, subscriberLockHash: ccc.Hex, 
     price: token ? TOKEN_PRICE : PRICE,
     periodBlocks: PERIOD_BLOCKS,
     ...(token && { token: { type: { codeHash: token.codeHash, hashType: token.hashType, args: token.args } } }),
+    ...(deadline !== undefined && { deadline }),
   };
 }
 
