@@ -38,10 +38,14 @@ import {
   paymentState,
   ReturnByPicker,
   short,
+  spendHeld,
+  SpendWaitHint,
+  useSpendWait,
   type LogEntry,
 } from "../shared";
 import { DEADLINE_CELL_EXTRA, openWith, returnByMs, type ReturnBy } from "../deadline";
-import { Prompt, Terminal } from "../Terminal";
+import { describeWait } from "../interval";
+import { Prompt, Terminal, useTip } from "../Terminal";
 import { emptyScan, scanBoard, type BoardScan } from "./chain";
 import { BOARD, BOARD_READY, PALETTE, PLACE } from "./config";
 
@@ -176,11 +180,11 @@ export default function Place() {
       if (state === "waiting" || done) return;
       done = true;
       if (state === "committed") {
-        await sync();
+        // The new cells too, so the rate limit's countdown starts from them, not the spent ones.
+        await Promise.all([sync(), refreshCells().catch(() => undefined)]);
         setPending(undefined);
         setSent((s) => (s?.hash === pending ? undefined : s));
         push({ level: "info", text: `confirmed ${short(pending)}` });
-        refreshCells();
       } else {
         // Rejected, or gone from the node (usually another player spent the same board cell): paint it again.
         setPending(undefined);
@@ -206,6 +210,8 @@ export default function Place() {
   const lastBlock = scan.placements.reduce((m, p) => (p.blockNumber > m ? p.blockNumber : m), 0n);
 
   const active = session?.onchain && isActive(session, now);
+  const chain = useTip(client);
+  const wait = useSpendWait(client, session?.onchain?.minInterval, cells?.sessionCells, chain);
   // A deadline in the args makes the session cell 8 bytes (8 CKB) bigger.
   const reserve = CELL_RESERVE + (session?.onchain?.deadline !== undefined ? DEADLINE_CELL_EXTRA : 0n);
   const spendable = cells ? (cells.balance > reserve ? cells.balance - reserve : 0n) : undefined;
@@ -340,7 +346,7 @@ export default function Place() {
   return (
     <main className="wrap">
       <Nav here="place" />
-      <Terminal client={client} title="ckb-session-kit — place">
+      <Terminal client={client} title="ckb-session-kit — place" chain={chain}>
         <h1>
           <span className="dim">[</span> place <span className="dim">]</span>{" "}
           <span className="dim">
@@ -453,6 +459,7 @@ export default function Place() {
                 <span className="cursor" />
               </p>
             )}
+            {!pending && <SpendWaitHint wait={wait} />}
           </section>
         )}
 
@@ -544,7 +551,9 @@ export default function Place() {
           </p>
           <div className="row">
             <button
-              disabled={!active || busy || !drafts.length || Boolean(pending) || (spendable !== undefined && cost > spendable)}
+              disabled={
+                !active || busy || !drafts.length || Boolean(pending) || spendHeld(wait) || (spendable !== undefined && cost > spendable)
+              }
               onClick={commit}
             >
               {!session?.onchain
@@ -553,7 +562,11 @@ export default function Place() {
                   ? "waiting for the last payment…"
                   : busy
                     ? "signing…"
-                    : `commit ${drafts.length} pixel(s) for ${ckb(cost)} ⏎`}
+                    : wait.kind === "wait"
+                      ? describeWait(wait.blocks)
+                      : wait.kind === "checking"
+                        ? "checking the rate limit…"
+                        : `commit ${drafts.length} pixel(s) for ${ckb(cost)} ⏎`}
             </button>
             <button className="link" disabled={!drafts.length || busy} onClick={() => setDrafts([])}>
               discard

@@ -9,7 +9,10 @@ import {
   type Session,
   type SessionStore,
 } from "ckb-session-kit";
+import { useEffect, useState } from "react";
 import { RETURN_BY, returnByMs, showDeadline, type ReturnBy } from "./deadline";
+import { describeWait, spendWait, type SpendWait } from "./interval";
+import type { Tip } from "./Terminal";
 
 export const explorerTx = (h: string) => `https://testnet.explorer.nervos.org/transaction/${h}`;
 export const explorerAddr = (a: string) => `https://testnet.explorer.nervos.org/address/${a}`;
@@ -300,3 +303,50 @@ export function DeadlineRow({ deadline, now }: { deadline?: bigint; now: Date })
     </>
   );
 }
+
+/**
+ * The rate limit's countdown for a session's cells (see interval.ts): the
+ * block each cell was committed in is looked up once per transaction, and the
+ * wait follows the tip as the page polls it. "unknown" (pay as before) with no
+ * rate limit, no cells yet, or a tip that cannot be read.
+ */
+export function useSpendWait(client: ccc.Client, minInterval: bigint | undefined, cells: ccc.Cell[] | undefined, chain: Tip): SpendWait {
+  const [born, setBorn] = useState<ReadonlyMap<string, bigint | null>>(new Map());
+  const txs = cells && minInterval ? [...new Set(cells.map((c) => c.outPoint.txHash))] : [];
+  const missing = txs.filter((h) => !born.has(h));
+  const key = missing.join(",");
+  useEffect(() => {
+    if (!key) return;
+    let alive = true;
+    Promise.all(
+      key.split(",").map(async (h) => {
+        try {
+          const b = (await client.getTransaction(h))?.blockNumber;
+          return [h, b === undefined || b === null ? null : ccc.numFrom(b)] as const;
+        } catch {
+          return [h, null] as const; // left out, as matureCells leaves it out
+        }
+      }),
+    ).then((found) => {
+      if (alive) setBorn((m) => new Map([...m, ...found]));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [client, key]);
+  if (!cells || !minInterval) return { kind: "unknown" };
+  return spendWait(minInterval, chain.down ? undefined : chain.tip, txs.map((h) => born.get(h)));
+}
+
+/** The line under a pay button while the rate limit holds it back, or nothing. */
+export function SpendWaitHint({ wait }: { wait: SpendWait }) {
+  if (wait.kind !== "wait") return null;
+  return (
+    <p className="hint">
+      # {describeWait(wait.blocks)} · the session lock allows one spend per interval <span className="cursor" />
+    </p>
+  );
+}
+
+/** True while the pay button must wait for the rate limit. */
+export const spendHeld = (wait: SpendWait) => wait.kind === "wait" || wait.kind === "checking";

@@ -3,11 +3,18 @@
 import { ccc } from "@ckb-ccc/core";
 import { useEffect, useState } from "react";
 
-/** Live testnet tip, polled — the page is talking to a real chain. */
-function useTip(client: ccc.Client) {
+export type Tip = { tip?: bigint; down: boolean };
+
+/**
+ * Live testnet tip, polled — the page is talking to a real chain. A page that
+ * needs the tip itself polls it here and hands it to `Terminal` (`chain`), so
+ * it is polled once; `enabled` false polls nothing.
+ */
+export function useTip(client: ccc.Client, enabled = true): Tip {
   const [tip, setTip] = useState<bigint>();
   const [down, setDown] = useState(false);
   useEffect(() => {
+    if (!enabled) return;
     let alive = true;
     const poll = async () => {
       try {
@@ -26,20 +33,24 @@ function useTip(client: ccc.Client) {
       alive = false;
       clearInterval(t);
     };
-  }, [client]);
+  }, [client, enabled]);
   return { tip, down };
 }
 
 export function Terminal({
   client,
   title,
+  chain,
   children,
 }: {
   client: ccc.Client;
   title: string;
+  /** The page's own `useTip`, if it has one. */
+  chain?: Tip;
   children: React.ReactNode;
 }) {
-  const { tip, down } = useTip(client);
+  const own = useTip(client, !chain);
+  const { tip, down } = chain ?? own;
   return (
     <div className="term">
       <div className="titlebar">

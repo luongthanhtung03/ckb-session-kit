@@ -19,6 +19,7 @@ import {
 } from "ckb-session-kit";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { DEADLINE_CELL_EXTRA, formatWhen, openWith, returnByMs, returnByProblem, type ReturnBy } from "./deadline";
+import { describeWait, type SpendWait } from "./interval";
 import { deployment, everyDeployment, sessionDeployment } from "./deployments";
 import {
   ckb,
@@ -36,9 +37,12 @@ import {
   paymentState,
   ReturnByPicker,
   short,
+  spendHeld,
+  SpendWaitHint,
+  useSpendWait,
   type LogEntry,
 } from "./shared";
-import { Prompt, Terminal } from "./Terminal";
+import { Prompt, Terminal, useTip } from "./Terminal";
 
 const store = indexedDbStore();
 
@@ -119,6 +123,8 @@ export default function SessionDemo() {
       const state = await paymentState(client, pending, since);
       if (state === "waiting" || done) return;
       done = true;
+      // The new cells first, so the rate limit's countdown starts from them, not the spent ones.
+      if (state === "committed") await refresh().catch(() => undefined);
       setPending(undefined);
       push(
         state === "committed"
@@ -136,11 +142,13 @@ export default function SessionDemo() {
   const isOwner = Boolean(
     session?.onchain && ownerLockHash && ccc.Script.from(session.onchain.ownerLock).hash() === ownerLockHash,
   );
+  const chain = useTip(client);
+  const wait = useSpendWait(client, session?.onchain?.minInterval, cells?.sessionCells, chain);
 
   return (
     <main className="wrap">
       <Nav here="wallet" />
-      <Terminal client={client} title="ckb-session-kit — demo">
+      <Terminal client={client} title="ckb-session-kit — demo" chain={chain}>
         <h1>
           <span className="dim">[</span> ckb-session-kit <span className="dim">v0.2 ]</span>{" "}
           <span className="dim">:: self-custody sessions :: testnet</span>
@@ -301,6 +309,8 @@ export default function SessionDemo() {
 
             <SendForm
               session={session}
+              // Under a rate limit the next spend needs the last one's cells, confirmed and aged.
+              waitFor={session.onchain.minInterval > 0n && pending ? "pending" : wait}
               onSend={async (to, amount) => {
                 let sent = undefined as string | undefined; // set in a callback: not narrowed
                 try {
@@ -495,7 +505,16 @@ function OpenForm({
   );
 }
 
-function SendForm({ session, onSend }: { session: Session; onSend: (to: string, amount: bigint) => Promise<void> }) {
+function SendForm({
+  session,
+  waitFor,
+  onSend,
+}: {
+  session: Session;
+  waitFor: SpendWait | "pending";
+  onSend: (to: string, amount: bigint) => Promise<void>;
+}) {
+  const held = waitFor === "pending" || spendHeld(waitFor);
   const [to, setTo] = useState(session.policy.scope.recipients?.[0] ?? "");
   const [amount, setAmount] = useState("61");
   const [busy, setBusy] = useState(false);
@@ -530,8 +549,17 @@ function SendForm({ session, onSend }: { session: Session; onSend: (to: string, 
           <input type="number" min="0" step="any" value={amount} onChange={(e) => setAmount(e.target.value)} />
         </div>
       </label>
-      <button type="submit" disabled={busy}>
-        {busy ? "signing…" : "run ⏎"}
+      {waitFor !== "pending" && <SpendWaitHint wait={waitFor} />}
+      <button type="submit" disabled={busy || held}>
+        {busy
+          ? "signing…"
+          : waitFor === "pending"
+            ? "waiting for the last payment…"
+            : waitFor.kind === "wait"
+              ? describeWait(waitFor.blocks)
+              : waitFor.kind === "checking"
+                ? "checking the rate limit…"
+                : "run ⏎"}
       </button>
     </form>
   );

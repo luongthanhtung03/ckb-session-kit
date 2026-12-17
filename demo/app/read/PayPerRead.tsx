@@ -34,10 +34,14 @@ import {
   paymentState,
   ReturnByPicker,
   short,
+  spendHeld,
+  SpendWaitHint,
+  useSpendWait,
   type LogEntry,
 } from "../shared";
 import { DEADLINE_CELL_EXTRA, openWith, returnByMs, type ReturnBy } from "../deadline";
-import { Prompt, Terminal } from "../Terminal";
+import { describeWait } from "../interval";
+import { Prompt, Terminal, useTip } from "../Terminal";
 import { ARTICLES } from "./articles";
 import { CREATOR, memoLabel, PRICE } from "./config";
 
@@ -200,6 +204,8 @@ export default function PayPerRead() {
       const state = await paymentState(client, pending, since);
       if (state === "waiting" || done) return;
       done = true;
+      // The new cells first, so the rate limit's countdown starts from them, not the spent ones.
+      if (state === "committed") await refresh().catch(() => undefined);
       setPending((p) => (p === pending ? undefined : p));
       if (state === "committed") {
         push({ level: "info", text: `confirmed ${short(pending)}` });
@@ -266,6 +272,8 @@ export default function PayPerRead() {
   }, [session, unlocked, pending, client]);
 
   const active = session?.onchain && isActive(session, now);
+  const chain = useTip(client);
+  const wait = useSpendWait(client, session?.onchain?.minInterval, cells?.sessionCells, chain);
   // A deadline in the args makes the session cell 8 bytes (8 CKB) bigger.
   const reserve = CELL_RESERVE + (session?.onchain?.deadline !== undefined ? DEADLINE_CELL_EXTRA : 0n);
   const spendable = cells ? (cells.balance > reserve ? cells.balance - reserve : 0n) : undefined;
@@ -385,7 +393,7 @@ export default function PayPerRead() {
   return (
     <main className="wrap">
       <Nav here="read" />
-      <Terminal client={client} title="ckb-session-kit — pay-per-read">
+      <Terminal client={client} title="ckb-session-kit — pay-per-read" chain={chain}>
         <h1>
           <span className="dim">[</span> pay-per-read <span className="dim">]</span>{" "}
           <span className="dim">:: 1 CKB per article :: testnet</span>
@@ -487,6 +495,7 @@ export default function PayPerRead() {
                 <span className="cursor" />
               </p>
             )}
+            {!pending && <SpendWaitHint wait={wait} />}
           </section>
         )}
 
@@ -520,14 +529,18 @@ export default function PayPerRead() {
                     <p className="locked" aria-hidden>
                       {"█".repeat(48)} {"█".repeat(36)} {"█".repeat(52)}
                     </p>
-                    <button disabled={!active || busy || Boolean(pending)} onClick={() => unlock(a.id, a.title)}>
+                    <button disabled={!active || busy || Boolean(pending) || spendHeld(wait)} onClick={() => unlock(a.id, a.title)}>
                       {!session?.onchain
                         ? "open a session to read"
                         : pending
                           ? "waiting for the last payment…"
                           : busy
                             ? "signing…"
-                            : "read for 1 CKB ⏎"}
+                            : wait.kind === "wait"
+                              ? describeWait(wait.blocks)
+                              : wait.kind === "checking"
+                                ? "checking the rate limit…"
+                                : "read for 1 CKB ⏎"}
                     </button>
                   </>
                 )}

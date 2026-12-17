@@ -1,0 +1,44 @@
+/**
+ * The rate limit's countdown: how many blocks until a session with
+ * `minInterval > 0` can pay again. The session lock refuses a spend whose
+ * session-locked inputs are younger than `minInterval` blocks (a relative
+ * block-number `since` on each input); the library only picks cells with
+ * `tip - born >= minInterval` (`matureCells`). The pages measure the same way
+ * and keep the pay button disabled until then, rather than let a payment fail
+ * with "rate limited". No `"use client"`: the tests import it.
+ */
+
+/** What the pay button waits for. */
+export type SpendWait =
+  /** No rate limit, or it cannot be told (tip or cells unknown): pay as before. */
+  | { kind: "unknown" }
+  /** The cells' blocks are being looked up. */
+  | { kind: "checking" }
+  | { kind: "ready" }
+  | { kind: "wait"; blocks: bigint };
+
+/**
+ * `born`: the block each session cell was committed in; `undefined` while it
+ * is being looked up, `null` if the lookup failed. Every cell must be old
+ * enough, so a payment never picks one too young whichever it needs (the
+ * youngest is usually the change the last payment made); a failed lookup is
+ * left out, as `matureCells` leaves it out.
+ */
+export function spendWait(minInterval: bigint, tip: bigint | undefined, born: (bigint | null | undefined)[]): SpendWait {
+  if (minInterval <= 0n || tip === undefined) return { kind: "unknown" };
+  if (born.some((b) => b === undefined)) return { kind: "checking" };
+  const known = born.filter((b): b is bigint => typeof b === "bigint");
+  if (!known.length) return { kind: "unknown" };
+  const youngest = known.reduce((a, b) => (b > a ? b : a));
+  const blocks = youngest + minInterval - tip;
+  return blocks > 0n ? { kind: "wait", blocks } : { kind: "ready" };
+}
+
+/** About how long a testnet block takes, for the minutes shown (24 blocks: ~3–4 min). */
+export const BLOCK_SECONDS = 9;
+
+/** "next payment in N blocks (~M min)". */
+export function describeWait(blocks: bigint): string {
+  const minutes = Math.ceil((Number(blocks) * BLOCK_SECONDS) / 60);
+  return `next payment in ${blocks} block${blocks === 1n ? "" : "s"} (~${minutes} min)`;
+}

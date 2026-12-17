@@ -36,10 +36,14 @@ import {
   paymentState,
   ReturnByPicker,
   short,
+  spendHeld,
+  SpendWaitHint,
+  useSpendWait,
   type LogEntry,
 } from "../shared";
 import { DEADLINE_CELL_EXTRA, openWith, returnByMs, type ReturnBy } from "../deadline";
-import { Prompt, Terminal } from "../Terminal";
+import { describeWait } from "../interval";
+import { Prompt, Terminal, useTip } from "../Terminal";
 import { CREATOR, memoLabel, PRICE_UNITS, TOKEN_BUDGET, TOKEN_CELL } from "./config";
 import { demoToken, issuerLock, mintDemoToken } from "./token";
 
@@ -225,6 +229,8 @@ export default function PayPerReadTokens() {
       const state = await paymentState(client, pending, since);
       if (state === "waiting" || done) return;
       done = true;
+      // The new cells first, so the rate limit's countdown starts from them, not the spent ones.
+      if (state === "committed") await refresh().catch(() => undefined);
       setPending((p) => (p === pending ? undefined : p));
       if (state === "committed") {
         push({ level: "info", text: `confirmed ${short(pending)}` });
@@ -291,6 +297,8 @@ export default function PayPerReadTokens() {
   }, [session, unlocked, pending, client]);
 
   const active = session?.onchain && isActive(session, now);
+  const chain = useTip(client);
+  const wait = useSpendWait(client, session?.onchain?.minInterval, cells?.sessionCells, chain);
   const isOwner = Boolean(
     session?.onchain && ownerLock && ccc.Script.from(session.onchain.ownerLock).eq(ownerLock),
   );
@@ -424,7 +432,7 @@ export default function PayPerReadTokens() {
   return (
     <main className="wrap">
       <Nav here="tokens" />
-      <Terminal client={client} title="ckb-session-kit — pay-per-read in tokens">
+      <Terminal client={client} title="ckb-session-kit — pay-per-read in tokens" chain={chain}>
         <h1>
           <span className="dim">[</span> pay-per-read <span className="dim">]</span>{" "}
           <span className="dim">:: {PRICE_UNITS.toString()} tokens per article :: testnet</span>
@@ -565,6 +573,7 @@ export default function PayPerReadTokens() {
                 <span className="cursor" />
               </p>
             )}
+            {!pending && <SpendWaitHint wait={wait} />}
           </section>
         )}
 
@@ -597,14 +606,18 @@ export default function PayPerReadTokens() {
                     <p className="locked" aria-hidden>
                       {"█".repeat(48)} {"█".repeat(36)} {"█".repeat(52)}
                     </p>
-                    <button disabled={!active || busy || Boolean(pending)} onClick={() => unlock(a.id, a.title)}>
+                    <button disabled={!active || busy || Boolean(pending) || spendHeld(wait)} onClick={() => unlock(a.id, a.title)}>
                       {!session?.onchain
                         ? "open a session to read"
                         : pending
                           ? "waiting for the last payment…"
                           : busy
                             ? "signing…"
-                            : `read for ${PRICE_UNITS} tokens ⏎`}
+                            : wait.kind === "wait"
+                              ? describeWait(wait.blocks)
+                              : wait.kind === "checking"
+                                ? "checking the rate limit…"
+                                : `read for ${PRICE_UNITS} tokens ⏎`}
                     </button>
                   </>
                 )}
