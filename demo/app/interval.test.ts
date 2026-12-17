@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeWait, spendWait } from "./interval";
+import { addBorn, bornBlock, bornMissing, describeWait, spendWait, type BornBlocks } from "./interval";
 
 describe("spendWait: the rate limit's countdown", () => {
   it("a cell confirmed in the tip block waits the whole interval", () => {
@@ -35,6 +35,41 @@ describe("spendWait: the rate limit's countdown", () => {
 
   it("a cell the tip is still behind (another RPC host) waits longer, never less", () => {
     expect(spendWait(24n, 998n, [1000n])).toEqual({ kind: "wait", blocks: 26n });
+  });
+});
+
+describe("the cells' blocks, looked up until they are known", () => {
+  // Found live on testnet, 17 Dec: the first lookup ran while the opening was still
+  // pending, its "no block" was kept for good, and the countdown never showed.
+  it("a cell first seen while its transaction is pending still gets its countdown once committed", () => {
+    let born: BornBlocks = new Map();
+    const look = (tx: Parameters<typeof bornBlock>[0]) => {
+      for (const h of bornMissing(["0xa"], born)) born = addBorn(born, [[h, bornBlock(tx)]]);
+      return spendWait(24n, 1000n, [born.get("0xa")]);
+    };
+    expect(look({ status: "pending" })).toEqual({ kind: "checking" });
+    expect(look({ status: "proposed" })).toEqual({ kind: "checking" });
+    expect(look({ status: "committed", blockNumber: 999n })).toEqual({ kind: "wait", blocks: 23n });
+    expect(bornMissing(["0xa"], born)).toEqual([]);
+  });
+
+  it("a failed lookup is left out, and tried again", () => {
+    const born = addBorn(new Map(), [["0xa", null]]);
+    expect(spendWait(24n, 1000n, [born.get("0xa")])).toEqual({ kind: "unknown" });
+    expect(bornMissing(["0xa"], born)).toEqual(["0xa"]);
+    expect(addBorn(born, [["0xa", 990n]]).get("0xa")).toBe(990n);
+  });
+
+  it("a transaction the node does not know, or refused, counts as failed", () => {
+    expect(bornBlock(undefined)).toBeNull();
+    expect(bornBlock({ status: "rejected" })).toBeNull();
+    expect(bornBlock({ status: "sent" })).toBeNull();
+  });
+
+  it("a late answer never replaces a block already found", () => {
+    const born = addBorn(new Map(), [["0xa", 990n]]);
+    expect(addBorn(born, [["0xa", null]]).get("0xa")).toBe(990n);
+    expect(addBorn(born, [["0xa", undefined]]).get("0xa")).toBe(990n);
   });
 });
 
