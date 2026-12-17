@@ -59,3 +59,23 @@ test("/subscribe switches between CKB and the demo token", async ({ page }) => {
   await payIn.getByRole("button", { name: "CKB", exact: true }).click();
   await expect(payIn).not.toContainText("no CKB ever leaves the cell");
 });
+
+test("/ offers a return-by deadline, off by default, refused as the library refuses it", async ({ page }) => {
+  await page.goto("/");
+  const returnBy = page.locator("dt", { hasText: "return by" }).locator("+ dd");
+  // Off: the session opens as before, with no deadline in the command.
+  await expect(returnBy.getByRole("button", { name: "off", exact: true })).toHaveCount(0);
+  await expect(page.getByText(/--return-by/)).toHaveCount(0);
+  await returnBy.getByRole("button", { name: "24 h" }).click();
+  await expect(page.locator(".cmdline", { hasText: "session open" })).toContainText("--return-by 24h");
+  // openSession needs DEADLINE_MIN_INTERVAL (24) blocks between spends with a deadline.
+  await expect(page.getByText(/refused: --return-by needs --interval 24/)).toBeVisible();
+  await page.getByRole("button", { name: "set --interval 24" }).click();
+  await expect(page.getByText(/^refused:/)).toHaveCount(0);
+  await expect(page.locator(".cmdline", { hasText: "session open" })).toContainText("--interval 24");
+  // A deadline before expiry is never offered: 1 h greys out for a 61-minute session.
+  await page.getByLabel(/--expires/).fill("61");
+  await expect(returnBy.getByRole("button", { name: "1 h" })).toBeDisabled();
+  await returnBy.getByRole("button", { name: "off" }).click();
+  await expect(page.getByText(/--return-by/)).toHaveCount(0);
+});
