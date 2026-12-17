@@ -1,0 +1,30 @@
+> smoke-subscription-deadline (2026-12-17T13:11:54.112Z)
+
+log: docs/evidence/2026-12-17-smoke-subscription-deadline.log
+deployment 0x900767d9985bf164ddf4c923fa5adcb34e410505595a6a851e76c05cde45652b (data2)
+subscriber ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqf3zkscv3acyhndwm4h4pujvfk266l5kwqy0z494: 296301.96544318 CKB
+charger    ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqd0jn9cjsag54tuwwznwt46gwgvjs90fdswlh5ty
+payout     ckt1qq6pngwqn6e9vlm92th84rk0l4jp2h8lurchjmnwv8kq3rt5psf4vqd0jn9cjsag54tuwwznwt46gwgvjs90fdspv3s7j
+1. open: price 10 CKB, period 24 blocks, budget 181 CKB, deadline block 23417108 (tip 23417058)
+  open: https://testnet.explorer.nervos.org/transaction/0xce93dbaef114d4acbb547fbca70c31f61f82d6e27bdcf200da46bfd5b9809526
+  ✓ committed in block 23417061; args 120 bytes, deadline block 23417108
+  ✓ verify: paid through block 23417085, 2 charges left, ends at block 23417108
+2. charge: a period (24 blocks) after the opening, before the deadline
+  waiting for the period: TypeError: fetch failed; again in 10 s
+  charge: https://testnet.explorer.nervos.org/transaction/0xffbcf148861c3b5a9a4a011d51b00c098328310541b97f51f03706c46fa45513
+  ✓ committed in block 23417090 (< D 23417108); 1 cell(s) left under the same 120-byte lock: 171 CKB
+3. a return before the deadline
+  ✓ revokeExpired: not yet (next block 23417091), nothing sent
+  ✓ the same return built by hand (0x93a54879e0ef2e604d4e463bee78e3cbd35a9c65a2c86461c013a54e8e684b4e) refused by the node as Immature
+4. wait for block 23417108, then the keeper
+  tip 23417090, 17 blocks to go
+  tip 23417100, 7 blocks to go
+  ✓ findExpiredSessions (no owner given): listed, 1 cell(s), the subscriber's lock found from the opening
+  return: https://testnet.explorer.nervos.org/transaction/0x676ff3e4d1633bca5667f3121a257b7c837ae546565d9e643b1a4cf8c0dc9e82
+  ✓ 1 input(s) with since = D, one output to the subscriber: 170.9999476 CKB (fee 5240 shannons, cap 100000); cycles 13791
+  ✓ subscriptionStatus: returned, not active (tip 23417112)
+5. every transaction
+  open           committed block 23417061  cycles 1697623  https://testnet.explorer.nervos.org/transaction/0xce93dbaef114d4acbb547fbca70c31f61f82d6e27bdcf200da46bfd5b9809526
+  charge         committed block 23417090  cycles 3290479  https://testnet.explorer.nervos.org/transaction/0xffbcf148861c3b5a9a4a011d51b00c098328310541b97f51f03706c46fa45513
+  return         committed block 23417110  cycles 13791    https://testnet.explorer.nervos.org/transaction/0x676ff3e4d1633bca5667f3121a257b7c837ae546565d9e643b1a4cf8c0dc9e82
+done: opened with a deadline, charged before it, a return refused before it, returned by anyone after it

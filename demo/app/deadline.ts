@@ -8,7 +8,9 @@
  * `DEADLINE_FASTEST_BLOCK_SECONDS` rule never applies. What `openSession`
  * refuses (reason "deadline-terms"), and the pages therefore never offer:
  * a deadline before `expiresAt` and a `minInterval` under
- * `DEADLINE_MIN_INTERVAL`. No `"use client"`: the tests import it.
+ * `DEADLINE_MIN_INTERVAL`. The subscribe page offers the same choices to
+ * `openSubscription` (`subscriptionReturnByProblem`, `subscribeWith`). No
+ * `"use client"`: the tests import it.
  */
 import { DEADLINE_MIN_INTERVAL, deadlineOf } from "ckb-session-kit";
 
@@ -59,6 +61,37 @@ export function openWith(
 ): { expiresAt: Date; deadline?: { at: Date } } {
   const ms = returnByMs(choice);
   return { expiresAt: new Date(base + expiresInMs), ...(ms !== undefined && { deadline: { at: new Date(base + ms) } }) };
+}
+
+/**
+ * Why `openSubscription` would refuse `choice` for a subscription charged at
+ * most once per `periodBlocks`, or undefined when it would take it ("off"
+ * always). A subscription has no `expiresAt`, so only the rate limit is
+ * checked: the period must be at least `DEADLINE_MIN_INTERVAL` blocks.
+ */
+export function subscriptionReturnByProblem(choice: ReturnBy, periodBlocks: bigint): string | undefined {
+  if (returnByMs(choice) === undefined) return undefined;
+  if (periodBlocks < DEADLINE_MIN_INTERVAL) {
+    return `--return-by needs a period of ${DEADLINE_MIN_INTERVAL} blocks or more, so a leaked charger key cannot outrace the return`;
+  }
+  return undefined;
+}
+
+/** `openSubscription`'s `deadline` for one opening at `base` (ms); none for "off". */
+export function subscribeWith(choice: ReturnBy, base: number): { deadline?: { at: Date } } {
+  const ms = returnByMs(choice);
+  return ms === undefined ? {} : { deadline: { at: new Date(base + ms) } };
+}
+
+/**
+ * A raw deadline (`since`) as a request carries it: a decimal string the lock
+ * would read as a well-formed deadline. Undefined when absent; null when malformed.
+ */
+export function parseDeadline(v: unknown): bigint | undefined | null {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== "string" || !/^\d{1,20}$/.test(v)) return null;
+  const since = BigInt(v);
+  return since < 1n << 64n && deadlineOf(since) ? since : null;
 }
 
 /** What a session cell holds on top of its usual size when its args carry a deadline: 8 bytes. */

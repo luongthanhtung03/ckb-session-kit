@@ -32,12 +32,18 @@ const hash = (b: string) => ("0x" + b.repeat(32)) as ccc.Hex;
  * 32 inputs again, with no cap and no de-duplication: about 33 RPC calls per
  * planted cell, per request, from an unauthenticated endpoint. The client is mocked.
  */
-async function setup(planted: number, under: SessionLockDeployment = deployment) {
+async function setup(
+  planted: number,
+  under: SessionLockDeployment = deployment,
+  /** The deadline the opening wrote, and the one the request carries (default: the same). */
+  deadline?: bigint,
+  sent: unknown = deadline?.toString(),
+) {
   const client = new ccc.ClientPublicTestnet();
   const subscriberLock = ccc.Script.from({ codeHash: hash("11"), hashType: "type", args: "0x" + "22".repeat(20) });
   const subscriber = subscriberLock.hash();
   const account = hash("33");
-  const terms = await termsFor(client, subscriber, "ckb");
+  const terms = await termsFor(client, subscriber, "ckb", deadline);
   const lock = subscriptionLock(under, terms);
   const payTo = (await ccc.Address.fromString(PAY_TO, client)).script;
   const attacker = ccc.Script.from({ codeHash: hash("44"), hashType: "type", args: "0x" + "55".repeat(20) });
@@ -89,7 +95,7 @@ async function setup(planted: number, under: SessionLockDeployment = deployment)
   const res = await POST(
     new Request("http://demo/api/subscription", {
       method: "POST",
-      body: JSON.stringify({ subscriber, openTx: openTx.hash(), account, asset: "ckb" }),
+      body: JSON.stringify({ subscriber, openTx: openTx.hash(), account, asset: "ckb", deadline: sent }),
     }),
   );
   return { status: res.status, calls, body: await res.json() };
@@ -118,5 +124,22 @@ describe("POST /api/subscription: RPC cost an outsider can trigger", () => {
     const { status, body } = await setup(0, TESTNET_LEGACY_DEPLOYMENTS[0]);
     expect(body.error).toBeUndefined();
     expect(status).toBe(200);
+  });
+
+  // A return-by time is part of the subscription's lock: the request names it.
+  it("serves a subscription opened with a deadline when the request carries it, and only then", async () => {
+    const D = 5_000_000n;
+    const { status } = await setup(0, deployment, D);
+    expect(status).toBe(200);
+    const without = await setup(0, deployment, D, null);
+    expect(without.status).toBe(402);
+    expect(without.body.error).toMatch(/no cell under this subscription's lock/);
+  });
+
+  it("refuses a malformed deadline as a bad request", async () => {
+    for (const bad of ["0", "x", 5, ((1n << 63n) | 5n).toString()]) {
+      const { status } = await setup(0, deployment, undefined, bad);
+      expect(status).toBe(400);
+    }
   });
 });

@@ -5,7 +5,45 @@ deployed on CKB **testnet only**; there is no mainnet deployment yet.
 
 ## Unreleased
 
+### Added
+- `openSubscription` takes `deadline: { at: Date } | { block: bigint }`: a
+  subscription that ends on its own. The deadline goes into the subscription's
+  args (120 bytes, 168 with a token); after it anyone, a keeper included, with
+  no signature, may return what is left to the subscriber (`revokeExpired`),
+  which ends access as a cancel does. Charges and the cancel work as before
+  until a return commits. The same checks as `openSession`'s `deadline`, with
+  `periodBlocks` as the rate limit and no `expiresAt`: reason
+  `"deadline-terms"` for a deadline in the past, invalid or out of range, a
+  `periodBlocks` under `DEADLINE_MIN_INTERVAL` (24) or `"expiresAt"`; reason
+  `"deadline-unsupported"` for a deployment `assertDeadlineCapable` does not
+  pass. The cell occupies 8 CKB more (161 CKB; 290 with a token). The returned
+  `Subscription` carries `deadline`, which every other call already used to
+  find a deadline subscription's cells. Off unless asked. This settles open
+  decision 5 of docs/design/deadline-revoke.md. The session lock is unchanged:
+  the deployed binary (0x9007…) already reads a subscription's deadline.
+- `npm run smoke:subscription-deadline`: on testnet, a subscription opened with
+  a block deadline, charged once before it, a return refused by the node before
+  it, and returned by the keeper's search after it
+  (docs/evidence/2026-12-17-smoke-subscription-deadline.log).
+- Demo: /subscribe offers the same return-by choice as the session pages (off,
+  1 h, 24 h, 7 d), shows the deadline, and says when a return ended the
+  subscription. The browser keeps the deadline with the opening and sends it to
+  the server, since it is part of the subscription's lock.
+
+- Demo: the session page, /read, /place and /tokens offer a "return by" choice
+  (off by default; 1 h, 24 h, 7 d) that opens the session with a deadline, show
+  it in the session status and the recover panel, and never offer a value
+  `openSession` would refuse. With a rate limit (any deadline needs one), the pay
+  button waits and counts down the blocks until the next payment is allowed,
+  instead of letting the lock refuse it.
+
 ### Fixed
+- `findExpiredSessions` / `findExpiredSessionsPage` without `ownerLock` now find
+  the owner's lock for a session or subscription whose live cells were made by
+  a key spend or a charge: after the cells' creating transactions, they look
+  at the lock's oldest four transactions (the opening spent the owner's cells).
+  Before, a subscription charged even once was listed without `ownerLock`, so a
+  keeper that serves every owner skipped it.
 - Demo, CKB Place: the board reader (`demo/app/place/chain.ts`) follows chain
   reorganisations. Blocks at least `REORG_DEPTH` (12) below the tip are kept as
   confirmed; the blocks above are listed again on every poll, so a placement

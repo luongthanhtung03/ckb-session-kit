@@ -54,6 +54,7 @@
     "smoke:read-tokens": "tsx scripts/testnet-read-tokens.ts",
     "smoke:subscription": "tsx scripts/testnet-subscription.ts",
     "smoke:subscription-token": "tsx scripts/testnet-subscription-token.ts",
+    "smoke:subscription-deadline": "tsx scripts/testnet-subscription-deadline.ts",
     "smoke:contention": "tsx scripts/testnet-contention.ts",
     "smoke:clear-planted": "tsx scripts/testnet-clear-planted.ts",
     "smoke:owner-locks": "tsx scripts/testnet-owner-locks.ts",

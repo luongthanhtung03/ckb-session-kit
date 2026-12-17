@@ -1,10 +1,11 @@
 "use client";
 
 import { ccc, useCcc, useSigner } from "@ckb-ccc/connector-react";
-import { cancelSubscription, openSubscription, type SessionLockDeployment, type Subscription } from "ckb-session-kit";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { cancelSubscription, DEADLINE_MIN_INTERVAL, openSubscription, type SessionLockDeployment, type Subscription } from "ckb-session-kit";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { DEADLINE_CELL_EXTRA, parseDeadline, returnByMs, subscribeWith, subscriptionReturnByProblem, type ReturnBy } from "../deadline";
 import { deployment, subscriptionCells } from "../deployments";
-import { ckb, describeFailure, explorerAddr, explorerTx, Footer, Log, Nav, short, type LogEntry } from "../shared";
+import { ckb, DeadlineRow, describeFailure, explorerAddr, explorerTx, Footer, Log, Nav, ReturnByPicker, short, type LogEntry } from "../shared";
 import { Prompt, Terminal } from "../Terminal";
 import { demoToken, mintDemoToken } from "../tokens/token";
 import { BUDGET, CHARGER, PAY_TO, PERIOD_BLOCKS, PRICE, TOKEN_PRICE, TOKEN_UNITS } from "./config";
@@ -12,17 +13,21 @@ import { termsFor, type Asset } from "./terms";
 
 /**
  * What this browser keeps per wallet: the opening's hash and the account id it
- * committed to. No key: the subscription is plain data, and the account id is
- * what proves to the server that this subscription is ours.
+ * committed to, and the deadline (raw since, decimal) when the opening chose a
+ * return-by time: it is part of the lock, so the subscription is found by it.
+ * No key: the subscription is plain data, and the account id is what proves to
+ * the server that this subscription is ours.
  */
-type Kept = { openTx: string; account: string };
+type Kept = { openTx: string; account: string; deadline?: string };
 /** One record per wallet and asset (the CKB key is the one used before tokens existed). */
 const keyFor = (lockHash: string, asset: Asset) => `ckb-session-kit:subscribe:${lockHash}${asset === "token" ? ":token" : ""}`;
 
 function loadKept(lockHash: string, asset: Asset): Kept | undefined {
   try {
     const v = JSON.parse(localStorage.getItem(keyFor(lockHash, asset)) ?? "null");
-    return v && typeof v.openTx === "string" && typeof v.account === "string" ? v : undefined;
+    return v && typeof v.openTx === "string" && typeof v.account === "string" && (v.deadline === undefined || parseDeadline(v.deadline))
+      ? v
+      : undefined;
   } catch {
     return undefined;
   }
@@ -45,6 +50,8 @@ type Status = {
   tokenBalance?: string;
   chargesLeft: string;
   nextChargeIn?: string;
+  /** A deadline return sent what was left back to the subscriber: access ended. */
+  returned?: boolean;
 };
 type Note = { title: string; body: string };
 
@@ -54,8 +61,16 @@ export default function Subscribe() {
   const [asset, setAsset] = useState<Asset>("ckb");
   const [address, setAddress] = useState<string>();
   const [lockHash, setLockHash] = useState<ccc.Hex>();
-  const [sub, setSub] = useState<Subscription>();
+  /** The fixed terms for this wallet and asset, without a deadline. */
+  const [terms, setTerms] = useState<Subscription>();
   const [kept, setKept] = useState<Kept>();
+  /** The subscription this browser follows: the terms, plus the deadline its opening chose. */
+  const sub = useMemo(
+    () => (terms && kept?.deadline !== undefined ? { ...terms, deadline: BigInt(kept.deadline) } : terms),
+    [terms, kept],
+  );
+  const [returnBy, setReturnBy] = useState<ReturnBy>("off");
+  const [now, setNow] = useState(new Date());
   /** What is still under this wallet's subscription lock (shannons, or token units), whatever this browser remembers. */
   const [onchain, setOnchain] = useState<bigint>();
   /** Whether any cell is left under the lock: a token subscription that ran dry still holds its CKB. */
@@ -96,7 +111,7 @@ export default function Subscribe() {
     if (!signer) {
       setAddress(undefined);
       setLockHash(undefined);
-      setSub(undefined);
+      setTerms(undefined);
       setKept(undefined);
       return;
     }
@@ -108,7 +123,7 @@ export default function Subscribe() {
       if (stale) return;
       setAddress(a.toString());
       setLockHash(hash);
-      setSub(terms);
+      setTerms(terms);
       setKept(loadKept(hash, asset));
     });
     return () => {
@@ -141,7 +156,7 @@ export default function Subscribe() {
     }
     const res = await fetch("/api/subscription", {
       method: "POST",
-      body: JSON.stringify({ subscriber: sub.subscriberLockHash, openTx: kept.openTx, account: kept.account, asset }),
+      body: JSON.stringify({ subscriber: sub.subscriberLockHash, openTx: kept.openTx, account: kept.account, asset, deadline: kept.deadline }),
     }).catch(() => undefined);
     if (!res || stale()) return;
     const data = (await res.json().catch(() => ({}))) as { status?: Status; notes?: Note[]; error?: string };
@@ -163,10 +178,16 @@ export default function Subscribe() {
     return () => clearInterval(t);
   }, [refresh]);
 
+  // The deadline row says when it has passed.
+  useEffect(() => {
+    const t = setInterval(() => setNow(new Date()), 30_000);
+    return () => clearInterval(t);
+  }, []);
+
   // A renewal is due: the period is over and the cell is a period old. A real
   // creator charges on a schedule; here the page asks the creator's server to.
   useEffect(() => {
-    if (!sub || !status || busy || status.active || status.nextChargeIn !== "0" || status.chargesLeft === "0") return;
+    if (!sub || !status || busy || status.active || status.returned || status.nextChargeIn !== "0" || status.chargesLeft === "0") return;
     if (charging.current) return;
     charging.current = true;
     (async () => {
@@ -174,7 +195,7 @@ export default function Subscribe() {
       try {
         const res = await fetch("/api/subscription/charge", {
           method: "POST",
-          body: JSON.stringify({ subscriber: sub.subscriberLockHash, asset }),
+          body: JSON.stringify({ subscriber: sub.subscriberLockHash, asset, deadline: sub.deadline?.toString() }),
         });
         const data = (await res.json()) as { txHash?: string; error?: string };
         if (data.txHash) push({ level: "ok", text: `the creator charged ${amt(price)} · no wallet involved`, hash: data.txHash });
@@ -192,7 +213,10 @@ export default function Subscribe() {
     if (!signer || !lockHash) return;
     setBusy(true);
     try {
+      if (returnByProblem) throw new Error(returnByProblem);
       const account = ccc.hexFrom(crypto.getRandomValues(new Uint8Array(32)));
+      // A return-by time goes into the lock: openSubscription checks it as openSession does.
+      const { deadline } = subscribeWith(returnBy, Date.now());
       push({ level: "info", text: "waiting for your wallet to sign the opening…" });
       const { txHash } = await openSubscription(signer, deployment, {
         charger: CHARGER,
@@ -201,11 +225,13 @@ export default function Subscribe() {
         periodBlocks: PERIOD_BLOCKS,
         ...(asset === "token"
           ? { token: { type: await demoToken(client), amount: TOKEN_UNITS } }
-          : { budget: BUDGET }),
+          : { budget: deadline ? BUDGET + DEADLINE_CELL_EXTRA : BUDGET }),
+        ...(deadline && { deadline }),
         account,
-        // Kept before it is sent: the account id is what proves the subscription is ours.
+        // Kept before it is sent: the account id is what proves the subscription is ours,
+        // and the deadline is part of its lock.
         beforeSend: async (s) => {
-          const k = { openTx: s.openTx!, account };
+          const k: Kept = { openTx: s.openTx!, account, ...(s.deadline !== undefined && { deadline: s.deadline.toString() }) };
           saveKept(lockHash, asset, k);
           setKept(k);
         },
@@ -231,13 +257,21 @@ export default function Subscribe() {
     disconnect();
   }
 
-  /** An opening that never landed (sent and lost, or refused): forget it and offer subscribing again. */
-  function forget() {
+  /**
+   * An opening that never landed (sent and lost, or refused), or a subscription
+   * a deadline return ended: forget it and offer subscribing again.
+   */
+  function forget(returned = false) {
     if (!lockHash) return;
     saveKept(lockHash, asset, undefined);
     setKept(undefined);
     setRefused(undefined);
-    push({ level: "info", text: "forgot the opening that never landed; nothing was paid" });
+    setStatus(undefined);
+    setNotes(undefined);
+    push({
+      level: "info",
+      text: returned ? "the subscription ended at its deadline; you can subscribe again" : "forgot the opening that never landed; nothing was paid",
+    });
   }
 
   async function cancel() {
@@ -283,6 +317,8 @@ export default function Subscribe() {
 
   const left = status?.paidThroughBlock ? BigInt(status.paidThroughBlock) - BigInt(status.tip) : undefined;
   const open_ = hasCells;
+  const withDeadline = returnByMs(returnBy) !== undefined;
+  const returnByProblem = subscriptionReturnByProblem(returnBy, PERIOD_BLOCKS);
 
   return (
     <main className="wrap">
@@ -351,7 +387,8 @@ export default function Subscribe() {
               <>
                 <Prompt path="~">
                   subscribe --price {ckb(PRICE).replace(" ", "")} --every {PERIOD_BLOCKS.toString()}blocks --budget{" "}
-                  {ckb(BUDGET).replace(" ", "")}
+                  {ckb(withDeadline ? BUDGET + DEADLINE_CELL_EXTRA : BUDGET).replace(" ", "")}
+                  {withDeadline && ` --return-by ${returnBy}`}
                 </Prompt>
                 <p className="hint">
                   # pays the first period now and puts {ckb(BUDGET)} in the subscription cell: 153 CKB is the
@@ -365,6 +402,7 @@ export default function Subscribe() {
                 <Prompt path="~">
                   subscribe --price {TOKEN_PRICE.toString()}tokens --every {PERIOD_BLOCKS.toString()}blocks --tokens{" "}
                   {TOKEN_UNITS.toString()}
+                  {withDeadline && ` --return-by ${returnBy}`}
                 </Prompt>
                 <p className="hint">
                   # pays the first {TOKEN_PRICE.toString()} tokens now and puts {TOKEN_UNITS.toString()} tokens in a cell
@@ -377,6 +415,22 @@ export default function Subscribe() {
                   </button>
                 </div>
               </>
+            )}
+            <ReturnByPicker
+              value={returnBy}
+              onChange={setReturnBy}
+              disabled={busy}
+              subject="subscription"
+              allowed={(v) => subscriptionReturnByProblem(v, PERIOD_BLOCKS) === undefined}
+            />
+            {withDeadline && (
+              <p className="hint">
+                # --return-by: a deadline written into the subscription&apos;s lock. The cell holds{" "}
+                {ckb(DEADLINE_CELL_EXTRA)} more ({asset === "ckb" ? "161" : "290"} CKB of storage), all returned. The creator
+                charges as usual until then; after it, anyone can send what is left back to your wallet with no
+                signature from you, and access ends. Allowed because the period ({PERIOD_BLOCKS.toString()} blocks) is at
+                least {DEADLINE_MIN_INTERVAL.toString()}.
+              </p>
             )}
             <button disabled={busy} onClick={subscribe} style={{ marginTop: 8 }}>
               {busy ? "waiting for wallet…" : "subscribe (1 signature) ⏎"}
@@ -391,7 +445,16 @@ export default function Subscribe() {
             <dl>
               <dt>state</dt>
               <dd>
-                {status?.active ? (
+                {status?.returned ? (
+                  <span className="bad">
+                    ○ ended at its deadline: what was left went back to your wallet{" "}
+                    {!open_ && (
+                      <button className="link" onClick={() => forget(true)}>
+                        subscribe again
+                      </button>
+                    )}
+                  </span>
+                ) : status?.active ? (
                   <span className="ok">● paid up · {left?.toString()} blocks left in this period</span>
                 ) : status ? (
                   <span className="bad">
@@ -411,7 +474,7 @@ export default function Subscribe() {
                     {!open_ && onchain !== undefined && (
                       <>
                         {" "}
-                        <button className="link" onClick={forget}>
+                        <button className="link" onClick={() => forget()}>
                           the opening never landed: forget it
                         </button>
                       </>
@@ -434,6 +497,7 @@ export default function Subscribe() {
                   </dd>
                 </>
               )}
+              <DeadlineRow deadline={sub?.deadline} now={now} />
               {kept && (
                 <>
                   <dt>opened</dt>

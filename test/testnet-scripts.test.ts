@@ -284,6 +284,13 @@ describe("--dry-run", () => {
     expect(out).toMatch(/deployment: 0x[0-9a-f]{64} \(data\d?\), deadline return path: (yes|no)/);
   });
 
+  it("smoke:subscription-deadline prints the plan and the deployment check, with no key and no network", () => {
+    const out = run("scripts/testnet-subscription-deadline.ts", "--blocks=60");
+    expect(out).toMatch(/dry run: nothing is sent, no key is read/);
+    expect(out).toMatch(/price 10 CKB, period 24 blocks, budget 181 CKB, block deadline 60 blocks above the tip/);
+    expect(out).toMatch(/deployment: 0x[0-9a-f]{64} \(data\d?\), deadline return path: (yes|no)/);
+  });
+
   it("a bad option is refused before anything else", () => {
     const r = spawnSync(process.execPath, ["--import", "tsx", "scripts/testnet-contention.ts", "--dry-run", "--rounds=9"], {
       env,

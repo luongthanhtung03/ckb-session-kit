@@ -232,20 +232,24 @@ export function Footer() {
 }
 
 /**
- * The "return funds by" choice where a session is opened. `allowed` greys out
- * a choice `openSession` would refuse (see deadline.ts), so none is offered.
+ * The "return funds by" choice where a session (or, with `subject`
+ * "subscription", a subscription) is opened. `allowed` greys out a choice
+ * `openSession` would refuse (see deadline.ts), so none is offered.
  */
 export function ReturnByPicker({
   value,
   onChange,
   disabled,
   allowed = () => true,
+  subject = "session",
 }: {
   value: ReturnBy;
   onChange: (v: ReturnBy) => void;
   disabled?: boolean;
   allowed?: (v: ReturnBy) => boolean;
+  subject?: "session" | "subscription";
 }) {
+  const sub = subject === "subscription";
   return (
     <dl>
       <dt>return by</dt>
@@ -260,7 +264,7 @@ export function ReturnByPicker({
                 type="button"
                 className="link"
                 disabled={disabled || !allowed(r.id)}
-                title={allowed(r.id) ? undefined : "before the session expires"}
+                title={allowed(r.id) ? undefined : sub ? "refused for this subscription" : "before the session expires"}
                 onClick={() => onChange(r.id)}
               >
                 {r.label}
@@ -270,8 +274,12 @@ export function ReturnByPicker({
         ))}
         <span className="dim">
           {returnByMs(value) === undefined
-            ? " · funds stay in the session until you close or recover it"
-            : " · after this, anyone (a keeper) can send the session's funds back to your wallet, no signature"}
+            ? sub
+              ? " · the subscription runs until you cancel it or it runs dry"
+              : " · funds stay in the session until you close or recover it"
+            : sub
+              ? " · after this, anyone (a keeper) can send what is left back to your wallet, no signature: the subscription ends"
+              : " · after this, anyone (a keeper) can send the session's funds back to your wallet, no signature"}
         </span>
       </dd>
     </dl>

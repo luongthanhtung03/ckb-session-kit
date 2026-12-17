@@ -47,8 +47,8 @@ when the session was opened before; `"session-expired"` when it is past
 needs (`closeSession`: the session's owner; `chargeSubscription`: the charger;
 `cancelSubscription`, `clearPlantedCells`: the subscriber), refused before
 anything is signed. From `openSubscription`: `"subscription-already-open"` when
-a subscription with exactly these terms is open. From `openSession` with
-`opts.deadline`: `"deadline-unsupported"` when the deployment is not a binary
+a subscription with exactly these terms is open. From `openSession` or
+`openSubscription` with `opts.deadline`: `"deadline-unsupported"` when the deployment is not a binary
 with the return path (`assertDeadlineCapable`), `"deadline-terms"` when the
 deadline itself is refused. Other policy errors leave it undefined.
 
@@ -682,9 +682,11 @@ request (default `EXPIRED_PAGE_DEFAULT`, 1000; at most `EXPIRED_PAGE_MAX`,
 Only well-formed deadline args (88, 120, 136, 168 bytes) are kept, before any
 other lookup, and only under a deployment whose binary parses them (not hash
 type `type`, code hash on `DEADLINE_CAPABLE_BINARIES`): under any other the
-result is empty. The owner's full lock is looked for among the inputs of the
-transactions that created the cells when not given; without it only the owner
-can sweep.
+result is empty. Subscriptions with a deadline are listed like sessions (the
+subscriber is the owner). The owner's full lock is looked for, when not given,
+among the inputs of the transactions that created the cells, then of the lock's
+oldest four transactions (the opening spent the owner's cells; a cell left by a
+key spend or a charge was not); without it only the owner can sweep.
 
 Limitation (planted cells): anyone can create cells under the deployment, of
 any length, with an owner hash they choose, and cells whose args sort first are
@@ -790,7 +792,7 @@ leaves the cell, and the price as `max_per_tx_token`. `price` is always in the
 subscription's asset: shannons, or token units. The payout address must be
 anyone-can-pay and hold a cell of the token; charges top it up.
 
-### `openSubscription(subscriber, deployment, { charger, payTo, price, periodBlocks, budget?, token?, account?, beforeSend?, onWarning? }) → { txHash, subscription }`
+### `openSubscription(subscriber, deployment, { charger, payTo, price, periodBlocks, budget?, token?, deadline?, account?, beforeSend?, onWarning? }) → { txHash, subscription }`
 One transaction, one subscriber signature: the first period's price goes to
 `payTo` at once (a new cell cannot be charged for a whole period), and one cell of
 `budget` goes under the session lock; no key cell. The opening always spends a
@@ -823,6 +825,27 @@ with the token and holds `amount` units plus its own size (282 CKB; `budget` may
 add more, which comes back on cancel), and the first price, in units, tops up
 `payTo`'s cell of the token. Refuses a `payTo` that is not anyone-can-pay or holds
 no cell of the token: a charge may move no CKB, so it cannot make a new token cell.
+
+`deadline: { at: Date } | { block: bigint }` gives a subscription that ends on
+its own: the deadline goes into its args (120 bytes, 168 with a token), and
+after it anyone, a keeper included, with no signature, may send the
+subscription's cells back to the subscriber (`revokeExpired`; see
+[Deadline revoke](#deadline-revoke)), which ends access as a cancel does
+(`SubscriptionStatus.returned`). Until a return commits, charges and the cancel
+work as without one. `{ at }` is a timestamp deadline in seconds, `{ block }` a
+block number. The same checks as `openSession`'s `deadline`, with `periodBlocks`
+as the rate limit and no `expiresAt` (a subscription has none, so `"expiresAt"`
+is refused, and a block deadline need only be above the tip). Refused with
+`SessionPolicyError` before anything is signed: reason `"deadline-terms"` for a
+deadline in the past, invalid or out of range (a timestamp above 2^35 s), or a
+`periodBlocks` under `DEADLINE_MIN_INTERVAL` (24); reason
+`"deadline-unsupported"` for any deployment `assertDeadlineCapable` does not
+pass. The cell occupies 8 CKB more: 161 CKB (a token subscription 290), so a
+budget of 161 CKB plus n prices pays n more periods. The returned
+`subscription` carries `deadline` (the raw since); pass it as it is to every
+later call, which finds the cell by it (`subscriptionLock`). A deadline before
+the periods the budget pays for are used ends the subscription early, with the
+rest returned. Off unless asked.
 
 ### `subscriptionMemo(account) → Hex`
 The memo an opening commits to, binding the subscription to one account at the creator: a 32-byte hash, so the account id never appears on-chain.
@@ -938,7 +961,7 @@ the cells to the subscriber, which ends access whatever was paid; `disabled`
 when the deadline is malformed (no return path). `subscription.deadline` holds
 the raw since, so `subscriptionLock` and the charge and cancel calls find the
 cell. The payment check counts such cells as it counts 112/160-byte ones.
-`openSubscription` does not write a deadline (an open design decision).
+`openSubscription` writes one when given `deadline`.
 
 ### `subscriptionStatus(client, deployment, subscription, { openTx, account }, { minConfirmations? }?) → { ok, status: SubscriptionStatus }`
 For a creator's server with no database: the subscriber sends its lock hash, the
@@ -997,7 +1020,8 @@ planted ones back with `clearPlantedCells` and keeps the subscription;
 `cancelSubscription` also reads every cell.
 
 ### `subscriptionLock(deployment, subscription)`
-The session-lock script of a subscription: 112-byte args, or 160 with a token.
+The session-lock script of a subscription: 112-byte args, or 160 with a token;
+8 bytes more (120, 168) with `subscription.deadline`.
 
 ### `blocksForSeconds(client, seconds, sample?) → bigint`
 About how many blocks `seconds` is, from the average block time of the last

@@ -7,6 +7,7 @@ import {
 } from "ckb-session-kit";
 import { subscriptionCells } from "../../../deployments";
 import { CHARGER, PAY_TO } from "../../../subscribe/config";
+import { parseDeadline } from "../../../deadline";
 import { isAsset, isHash, termsFor } from "../../../subscribe/terms";
 
 /**
@@ -30,13 +31,15 @@ const BUSY: readonly SessionBalanceReason[] = ["payout-busy", "fee-busy"];
 export async function POST(request: Request) {
   const key = process.env.CHARGER_KEY;
   if (!key) return Response.json({ error: "charging is not set up on this deployment" }, { status: 503 });
-  let subscriber: unknown, asset: unknown;
+  let subscriber: unknown, asset: unknown, rawDeadline: unknown;
   try {
-    ({ subscriber, asset = "ckb" } = await request.json());
+    ({ subscriber, asset = "ckb", deadline: rawDeadline } = await request.json());
   } catch {
     return Response.json({ error: "bad request" }, { status: 400 });
   }
-  if (!isHash(subscriber) || !isAsset(asset)) return Response.json({ error: "bad request" }, { status: 400 });
+  // A subscription opened with a return-by time has the deadline in its lock: it names the subscription.
+  const deadline = parseDeadline(rawDeadline);
+  if (!isHash(subscriber) || !isAsset(asset) || deadline === null) return Response.json({ error: "bad request" }, { status: 400 });
   const subscriberLockHash = subscriber.toLowerCase() as ccc.Hex;
   // A client per request: CCC's cache lists the cells a client itself sent as
   // live until it is cleared, and a warm instance would otherwise build the next
@@ -47,7 +50,7 @@ export async function POST(request: Request) {
     if ((await charger.getRecommendedAddress()) !== CHARGER) {
       return Response.json({ error: "CHARGER_KEY is not the key of the charger address" }, { status: 503 });
     }
-    const terms = await termsFor(client, subscriberLockHash, asset);
+    const terms = await termsFor(client, subscriberLockHash, asset, deadline);
     // Under whichever deployment holds the subscription's cells: one opened
     // before the 8 Dec redeploy is still charged under the legacy lock.
     const { deployment } = await subscriptionCells(client, terms);

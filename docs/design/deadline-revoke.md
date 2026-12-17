@@ -326,8 +326,11 @@ fn return_mode(args: &Args, d: u64) -> Result<(), Error> {
   owner's, and the key cell cannot be an input.
 - **Subscriptions** use the same lock (owner = subscriber, key = charger). A
   deadline gives a subscription that ends on its own: after `D`, anyone returns
-  the remaining budget to the subscriber. Whether `openSubscription` offers it is
-  an open decision; the lock needs nothing more.
+  the remaining budget to the subscriber. `openSubscription` offers it
+  (decided 17 Dec 2026, open decision 5): its `deadline` option takes
+  `{ at }` or `{ block }`, with the same checks as `openSession` and
+  `periodBlocks` as the rate limit (at least `DEADLINE_MIN_INTERVAL`); a
+  subscription has no `expiresAt`. The lock needs nothing more.
 
 ## Legacy deployments and migration
 
@@ -814,7 +817,9 @@ as a session spend's 15,651 cycles. Measure, do not guess:
    sessions needs an input-to-output pairing rule; worth it later?
 4. `openSession` default: deadline off unless asked (proposed for the first
    release), or on by default from `expiresAt`?
-5. Subscriptions: offer a deadline in `openSubscription`?
+5. Subscriptions: offer a deadline in `openSubscription`? **Decided 17 Dec
+   2026: yes**, as an option (`{ at }` or `{ block }`), with `openSession`'s
+   checks and `periodBlocks` as the rate limit; the lock is unchanged.
 6. Who runs a keeper for the demo: the app's server, or only an example?
 7. Deadline with a short or no rate limit: refuse below `minInterval` 24 in
    `openSession` (proposed, T6 in detail), or a different floor?

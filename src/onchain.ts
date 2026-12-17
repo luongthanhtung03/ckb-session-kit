@@ -1214,20 +1214,40 @@ export const DEADLINE_MIN_INTERVAL = 24n;
 export const DEADLINE_FASTEST_BLOCK_SECONDS = 8n;
 
 /** The raw since `openSession`'s `deadline` option stands for, after its checks. */
-async function deadlineSince(
+function deadlineSince(
   session: Session,
   deadline: "expiresAt" | { at: Date } | { block: bigint },
   minInterval: bigint,
   client: ccc.Client,
 ): Promise<bigint> {
+  return checkedDeadlineSince(deadline, { minInterval, intervalName: "minInterval", expiresAt: session.policy.expiresAt }, client);
+}
+
+/**
+ * @internal The raw since a `deadline` option stands for, after the checks
+ * `openSession` and `openSubscription` share: a rate limit (`minInterval`, a
+ * subscription's `periodBlocks`) of at least `DEADLINE_MIN_INTERVAL`; a
+ * timestamp that is valid, in the future and at most 2^35 s; a block number in
+ * range and above the tip. With `expiresAt` (sessions), also not before it, by
+ * the clock or by `DEADLINE_FASTEST_BLOCK_SECONDS`; without it (subscriptions,
+ * which have none) `"expiresAt"` is refused. Every refusal is a
+ * `SessionPolicyError` of reason "deadline-terms". Not exported from the package.
+ */
+export async function checkedDeadlineSince(
+  deadline: "expiresAt" | { at: Date } | { block: bigint },
+  terms: { minInterval: bigint; intervalName: string; expiresAt?: Date },
+  client: ccc.Client,
+): Promise<bigint> {
   const refuse = (why: string) => new SessionPolicyError(`deadline refused: ${why}`, "deadline-terms");
+  const { minInterval, intervalName } = terms;
   if (minInterval < DEADLINE_MIN_INTERVAL) {
     throw refuse(
-      `minInterval must be at least ${DEADLINE_MIN_INTERVAL} blocks with a deadline (it is ${minInterval}): with less, a leaked ` +
+      `${intervalName} must be at least ${DEADLINE_MIN_INTERVAL} blocks with a deadline (it is ${minInterval}): with less, a leaked ` +
         "key can outrace a return many times over",
     );
   }
-  const expiresAt = session.policy.expiresAt;
+  const session = "expiresAt" in terms;
+  const expiresAt = terms.expiresAt as Date;
   const timestamp = (at: Date, what: string) => {
     if (!(at instanceof Date) || !Number.isFinite(at.getTime()) || at.getTime() <= 0) throw refuse(`${what} is not a valid time`);
     if (at.getTime() <= Date.now()) throw refuse(`${what} is in the past`);
@@ -1237,9 +1257,12 @@ async function deadlineSince(
       throw refuse(e instanceof Error ? e.message : String(e));
     }
   };
-  if (deadline === "expiresAt") return timestamp(expiresAt, "expiresAt");
+  if (deadline === "expiresAt") {
+    if (!session) throw refuse('a subscription has no expiresAt: use { at: Date } or { block: bigint }');
+    return timestamp(expiresAt, "expiresAt");
+  }
   if (typeof deadline === "object" && deadline !== null && "at" in deadline) {
-    if (deadline.at instanceof Date && Number.isFinite(expiresAt.getTime()) && deadline.at.getTime() < expiresAt.getTime()) {
+    if (session && deadline.at instanceof Date && Number.isFinite(expiresAt?.getTime()) && deadline.at.getTime() < expiresAt.getTime()) {
       throw refuse("a timestamp deadline before expiresAt would let anyone end the session while the browser still uses it");
     }
     return timestamp(deadline.at, "the deadline");
@@ -1256,7 +1279,7 @@ async function deadlineSince(
     // Like `{ at }`, not before expiresAt (review I3, 8 Dec): the chain must not
     // be able to reach the block while the browser still uses the session, even
     // at the fastest block rate CKB sustains (DEADLINE_FASTEST_BLOCK_SECONDS).
-    const left = Number.isFinite(expiresAt.getTime()) ? BigInt(Math.ceil((expiresAt.getTime() - Date.now()) / 1000)) : 0n;
+    const left = session && Number.isFinite(expiresAt?.getTime()) ? BigInt(Math.ceil((expiresAt.getTime() - Date.now()) / 1000)) : 0n;
     if (left > 0n) {
       const earliest = tip + (left + DEADLINE_FASTEST_BLOCK_SECONDS - 1n) / DEADLINE_FASTEST_BLOCK_SECONDS;
       if (deadline.block < earliest) {
@@ -1268,7 +1291,7 @@ async function deadlineSince(
     }
     return since;
   }
-  throw refuse('use "expiresAt", { at: Date } or { block: bigint }');
+  throw refuse(session ? 'use "expiresAt", { at: Date } or { block: bigint }' : "use { at: Date } or { block: bigint }");
 }
 
 /**

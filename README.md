@@ -528,6 +528,26 @@ ran it on 27 Oct 2026 with the demo token:
 → a third refused: no tokens left
 → [cancelled by the subscriber alone](https://testnet.explorer.nervos.org/transaction/0x9121f5f3bcd7614a2c191ec99550bf57f56117733cdd670a3e2fb300f9c05f51).
 
+**Ending on its own.** `openSubscription(..., { deadline: { at } })` (or
+`{ block }`) writes a deadline into the subscription's lock (unreleased; the
+deployed lock already reads it). The creator charges as usual until then; after
+it anyone, a keeper included, with no signature, can send what is left back to
+the subscriber (`revokeExpired`, `findExpiredSessions`, examples/keeper.ts),
+which ends access as a cancel does. The same rules as a session's deadline (see
+[Deadline revoke](#deadline-revoke-on-testnet)), with the period as the rate
+limit: at least 24 blocks. The cell holds 8 CKB more (161 CKB; 290 with a
+token). Keep the returned `subscription` as it is: its `deadline` is part of the
+lock, and every later call finds the cells by it. `npm run smoke:subscription-deadline`
+ran it on 17 Dec 2026 with a block deadline 50 blocks ahead:
+[opened, first 10 CKB paid](https://testnet.explorer.nervos.org/transaction/0xce93dbaef114d4acbb547fbca70c31f61f82d6e27bdcf200da46bfd5b9809526)
+(120-byte args)
+→ [charge 1](https://testnet.explorer.nervos.org/transaction/0xffbcf148861c3b5a9a4a011d51b00c098328310541b97f51f03706c46fa45513), a period later, before the deadline
+→ a return before the deadline: refused by the node as Immature
+→ after it, the keeper's search with no owner given found it and
+[returned 171 CKB to the subscriber](https://testnet.explorer.nervos.org/transaction/0x676ff3e4d1633bca5667f3121a257b7c837ae546565d9e643b1a4cf8c0dc9e82),
+no signature, 13,791 cycles; the status then says returned, not active
+(docs/evidence/2026-12-17-smoke-subscription-deadline.log).
+
 **Try it in the browser:** [ckb-session-kit.vercel.app/subscribe](https://ckb-session-kit.vercel.app/subscribe):
 2 CKB per 60 blocks; members' notes the server releases only while you are paid up.
 
@@ -812,6 +832,11 @@ What it does not do:
 
 A deadline session cell occupies 8 CKB more: 129 CKB (161 with a recipient; a
 token session 258, 290).
+
+Subscriptions can carry one too (`openSubscription`'s `deadline`, see
+[Subscriptions](#subscriptions)): the subscriber is the owner and the charger
+key is the key, so the same guarantees and limits hold, with the period as
+`min_interval`.
 
 ### If the page is compromised
 
