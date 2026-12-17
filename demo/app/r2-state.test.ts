@@ -57,6 +57,7 @@ describe("scanBoard: a transient miss is never looked at again", () => {
       yield rec;
     } as never);
     const getTx = vi.spyOn(client, "getTransaction").mockResolvedValue(undefined);
+    vi.spyOn(client, "getTip").mockResolvedValue(100n); // block 50 is confirmed: only `missed` brings it back
 
     const first = await scanBoard(client, boardLock, board, emptyScan());
     expect(first.placements).toEqual([]);

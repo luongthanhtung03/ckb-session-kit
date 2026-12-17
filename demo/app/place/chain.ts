@@ -13,33 +13,58 @@ const MAX_INPUTS = 16;
 const PARALLEL = 8;
 const NO_END = 0xffff_ffff_ffff_ffffn;
 
+/**
+ * How deep a block must be before the board treats it as final. A reorganisation
+ * (the node switching to a heavier fork) can orphan the last few blocks, or move
+ * their transactions to other heights. Above this depth nothing is kept between
+ * polls: every poll lists those blocks afresh, so a placement from an orphaned
+ * block disappears and one re-included elsewhere takes its new position (the
+ * board is last-write-wins in chain order). 12 blocks is about two minutes on CKB.
+ */
+export const REORG_DEPTH = 12n;
+
 /** What has been read so far, kept between polls so each poll fetches only what is new. */
 export interface BoardScan {
+  /** What the board shows: `confirmed` and the placements in the blocks above it, as of the last poll. */
   placements: Placement[];
-  /** Transactions already answered for: placements, or definitely not one. */
-  seen: Set<string>;
+  /** Placements at least `REORG_DEPTH` blocks deep when read: final, never listed again. */
+  confirmed: Placement[];
   /**
-   * Listed by the indexer, but get_transaction gave no answer yet (the other RPC
-   * host may be a block behind): asked again on every poll until it answers.
+   * Verdicts on the transactions above the confirmed blocks, by hash: the pixels
+   * of a placement, or null for one that is definitely not one. A transaction's
+   * content and inputs do not change when a reorg moves it, so a verdict stands;
+   * only its position is read again on every poll.
+   */
+  known: Map<string, Placement["pixels"] | null>;
+  /**
+   * In a confirmed block, listed by the indexer, but get_transaction gave no answer
+   * yet (the other RPC host may be a block behind): asked again on every poll until it answers.
    */
   missed: TxRecord[];
-  /** The next poll starts here: the last block seen may get more transactions. */
+  /** The first block not confirmed: every poll lists from here. */
   fromBlock: bigint;
 }
 
-export const emptyScan = (): BoardScan => ({ placements: [], seen: new Set(), missed: [], fromBlock: 0n });
+export const emptyScan = (): BoardScan => ({ placements: [], confirmed: [], known: new Map(), missed: [], fromBlock: 0n });
 
 export type TxRecord = { txHash: ccc.Hex; blockNumber: bigint; txIndex: bigint; cells: { isInput: boolean }[] };
 
 /**
- * `scan` plus what is new on-chain. A failure leaves `scan` as it was, to retry.
- * A transaction is added to `seen` only once it is answered for; one the node
- * gave no answer about is kept in `missed` and asked about again next poll (audit, 31 Oct).
+ * `scan` plus what is on-chain now. A failure leaves `scan` as it was, to retry.
+ *
+ * Blocks at least `REORG_DEPTH` below the tip are confirmed: their placements are
+ * kept and those blocks are not listed again. The blocks above are re-derived
+ * from the indexer on every poll (verdicts are cached, positions are not), so a
+ * reorg there is followed on the next poll. A confirmed transaction the node gave
+ * no answer about is kept in `missed` and asked about again next poll (audit, 31 Oct);
+ * an unconfirmed one is listed again anyway.
  */
 export async function scanBoard(client: ccc.Client, boardLock: ccc.Script, board: PlaceBoard, scan: BoardScan): Promise<BoardScan> {
-  const next: BoardScan = { placements: [...scan.placements], seen: new Set(scan.seen), missed: [], fromBlock: scan.fromBlock };
-  const fresh: TxRecord[] = [...(scan.missed ?? [])];
-  const queued = new Set(fresh.map((r) => r.txHash));
+  // Read before listing: blocks up to `settled` were final before the listing started.
+  // A lower tip (the other RPC host, a block behind) only confirms less.
+  const settled = (await client.getTip()) - REORG_DEPTH;
+  const listed: TxRecord[] = [];
+  const queued = new Set<string>();
   for await (const rec of client.findTransactions(
     {
       script: boardLock,
@@ -51,47 +76,70 @@ export async function scanBoard(client: ccc.Client, boardLock: ccc.Script, board
     "asc",
     100,
   )) {
-    if (rec.blockNumber > next.fromBlock) next.fromBlock = rec.blockNumber;
-    if (next.seen.has(rec.txHash) || queued.has(rec.txHash)) continue;
+    if (queued.has(rec.txHash)) continue;
+    queued.add(rec.txHash);
+    listed.push(rec);
+  }
+  // `missed` lies below `fromBlock`, so it is never listed again: ask about it as well.
+  const records = [...(scan.missed ?? []).filter((r) => !queued.has(r.txHash)), ...listed];
+
+  const verdicts = new Map<string, Placement["pixels"] | null | typeof MISSED>();
+  const unknown: TxRecord[] = [];
+  for (const rec of records) {
+    const known = scan.known?.get(rec.txHash);
+    if (known !== undefined) verdicts.set(rec.txHash, known);
     // A top-up spends one of the board's cells; a transaction that only creates them (setup) places nothing.
-    if (!rec.cells.some((c) => c.isInput)) {
-      next.seen.add(rec.txHash);
+    else if (!rec.cells.some((c) => c.isInput)) verdicts.set(rec.txHash, null);
+    else unknown.push(rec);
+  }
+  for (let i = 0; i < unknown.length; i += PARALLEL) {
+    const batch = unknown.slice(i, i + PARALLEL);
+    const found = await Promise.all(batch.map((r) => readPixels(client, r, boardLock, board)));
+    found.forEach((p, j) => verdicts.set(batch[j].txHash, p));
+  }
+
+  const next: BoardScan = {
+    placements: [],
+    confirmed: [...(scan.confirmed ?? [])],
+    known: new Map(),
+    missed: [],
+    fromBlock: scan.fromBlock > settled + 1n ? scan.fromBlock : settled + 1n,
+  };
+  const recent: Placement[] = [];
+  for (const rec of records) {
+    const v = verdicts.get(rec.txHash)!;
+    const final = rec.blockNumber <= settled;
+    if (v === MISSED) {
+      if (final) next.missed.push(rec);
       continue;
     }
-    queued.add(rec.txHash);
-    fresh.push(rec);
+    if (!final) next.known.set(rec.txHash, v);
+    if (!v) continue;
+    const placement = { txHash: rec.txHash, blockNumber: rec.blockNumber, txIndex: Number(rec.txIndex), pixels: v };
+    (final ? next.confirmed : recent).push(placement);
   }
-  for (let i = 0; i < fresh.length; i += PARALLEL) {
-    const batch = fresh.slice(i, i + PARALLEL);
-    const found = await Promise.all(batch.map((r) => readPlacement(client, r, boardLock, board)));
-    found.forEach((p, j) => {
-      if (p === MISSED) return void next.missed.push(batch[j]);
-      next.seen.add(batch[j].txHash);
-      if (p) next.placements.push(p);
-    });
-  }
+  next.placements = [...next.confirmed, ...recent];
   return next;
 }
 
 /** No answer about the transaction yet: ask again on the next poll. */
 const MISSED = Symbol("missed");
 
-/** The placement, undefined when the transaction is definitely not one, or MISSED. */
-async function readPlacement(
+/** The placement's pixels, null when the transaction is definitely not one, or MISSED. */
+async function readPixels(
   client: ccc.Client,
   rec: TxRecord,
   boardLock: ccc.Script,
   board: PlaceBoard,
-): Promise<Placement | undefined | typeof MISSED> {
+): Promise<Placement["pixels"] | null | typeof MISSED> {
   const res = await client.getTransaction(rec.txHash);
   // The indexer listed it, so it is committed: no answer, or another, is the node asked lagging.
   if (!res || res.status !== "committed") return MISSED;
   const tx = res.transaction;
   // Cheap checks first, before resolving any input over RPC.
-  if (tx.inputs.length > MAX_INPUTS || !placementMemo(tx, board)) return undefined;
+  if (tx.inputs.length > MAX_INPUTS || !placementMemo(tx, board)) return null;
   const cells = await Promise.all(tx.inputs.map((input) => client.getCell(input.previousOutput)));
   if (cells.some((c) => !c)) return MISSED;
   const check = checkPlacement(tx, cells.map((c) => c!.cellOutput), boardLock, board);
-  if (!check.ok) return undefined;
-  return { txHash: rec.txHash, blockNumber: rec.blockNumber, txIndex: Number(rec.txIndex), pixels: check.pixels };
+  return check.ok ? check.pixels : null;
 }
