@@ -4,6 +4,7 @@ import { ccc, useCcc, useSigner } from "@ckb-ccc/connector-react";
 import {
   closeSession,
   createSession,
+  DEADLINE_MIN_INTERVAL,
   findSessionCells,
   indexedDbStore,
   isActive,
@@ -21,6 +22,7 @@ import { ARTICLES } from "../read/articles";
 import {
   ckb,
   claimWithRetry,
+  DeadlineRow,
   describeClose,
   describeFailure,
   explorerAddr,
@@ -32,11 +34,13 @@ import {
   neverSent,
   openKept,
   paymentState,
+  ReturnByPicker,
   short,
   type LogEntry,
 } from "../shared";
+import { DEADLINE_CELL_EXTRA, openWith, returnByMs, type ReturnBy } from "../deadline";
 import { Prompt, Terminal } from "../Terminal";
-import { CREATOR, memoLabel, PRICE_UNITS } from "./config";
+import { CREATOR, memoLabel, PRICE_UNITS, TOKEN_BUDGET, TOKEN_CELL } from "./config";
 import { demoToken, issuerLock, mintDemoToken } from "./token";
 
 // Its own slot, so it never touches the sessions on the other pages.
@@ -46,8 +50,6 @@ const CKB = 100_000_000n;
 /** Units put in a session, and the most one spend may move. */
 const SESSION_UNITS = 20n;
 const MAX_UNITS_PER_TX = 5n;
-/** A token session cell with a recipient needs about 282 CKB of storage; none of it is spent. */
-const BUDGET = 300n * CKB;
 
 const UNLOCKED_KEY = "ckb-session-kit:pay-per-read-tokens:unlocked";
 /** Article id → its payment, the session key that paid (only it can claim), when it was sent, and the released text. */
@@ -118,6 +120,7 @@ export default function PayPerReadTokens() {
   const [unlocked, setUnlocked] = useState<Unlocked>({});
   const [pending, setPending] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [returnBy, setReturnBy] = useState<ReturnBy>("off");
   const [log, setLog] = useState<LogEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [now, setNow] = useState(new Date());
@@ -312,17 +315,20 @@ export default function PayPerReadTokens() {
     if (!signer || !token || toPut < PRICE_UNITS) return;
     setBusy(true);
     try {
+      // A return-by deadline needs a rate limit of at least DEADLINE_MIN_INTERVAL blocks (openSession).
+      const { expiresAt, deadline } = openWith(returnBy, Date.now(), 60 * 60_000);
       const draft = createSession({
-        expiresAt: new Date(Date.now() + 60 * 60_000),
+        expiresAt,
         scope: { maxPerTx: 1n * CKB, recipients: [CREATOR] },
       });
       push({ level: "info", text: "waiting for your wallet to sign the funding transaction…" });
       // Saved before the funds are sent: a key that exists nowhere would lose them.
       const opened = await openKept(client, store, draft, (beforeSend) =>
         openSession(signer, draft, deployment, {
-          budget: BUDGET,
+          budget: TOKEN_BUDGET,
           token: { type: token, amount: toPut, maxPerTx: MAX_UNITS_PER_TX },
           beforeSend,
+          ...(deadline && { deadline, minInterval: DEADLINE_MIN_INTERVAL }),
         }),
       );
       setSession(opened.session);
@@ -495,6 +501,7 @@ export default function PayPerReadTokens() {
                 <Prompt path="~">
                   session open --token {toPut.toString()} --max {MAX_UNITS_PER_TX.toString()} --allow{" "}
                   {short(CREATOR)} --expires 60m
+                  {returnByMs(returnBy) !== undefined && ` --interval ${DEADLINE_MIN_INTERVAL} --return-by ${returnBy}`}
                 </Prompt>
                 <p className="hint">
                   # {toPut.toString()} tokens into the session, held in a cell that needs 300 CKB of storage, plus
@@ -502,6 +509,16 @@ export default function PayPerReadTokens() {
                   when you close. Needs ~365 testnet CKB, counting the ~142 CKB your token cell already holds:{" "}
                   <a href="https://faucet.nervos.org/">faucet</a>.
                 </p>
+                <ReturnByPicker value={returnBy} onChange={setReturnBy} disabled={busy} />
+                {returnByMs(returnBy) !== undefined && (
+                  <p className="hint">
+                    # with a deadline the session cell&apos;s storage is {ckb(TOKEN_CELL + DEADLINE_CELL_EXTRA)}, not{" "}
+                    {ckb(TOKEN_CELL)}: still within the {ckb(TOKEN_BUDGET)} it is given, so the total is the same. The lock needs{" "}
+                    {DEADLINE_MIN_INTERVAL.toString()} blocks (~3–4 min) between reads: after each one, the next waits.
+                    The returned tokens and CKB go to your wallet; the key cell (fees) still comes back only when you
+                    close.
+                  </p>
+                )}
                 <button disabled={!signer || busy || Boolean(pending) || toPut < PRICE_UNITS} onClick={openReading}>
                   {!signer
                     ? "connect a wallet first"
@@ -536,6 +553,7 @@ export default function PayPerReadTokens() {
               <dd>
                 {cells ? ckb(cells.balance) : "…"} <span className="dim">storage, not spendable by the key</span>
               </dd>
+              <DeadlineRow deadline={session.onchain.deadline} now={now} />
               <dt>fees</dt>
               <dd>
                 {cells ? ckb(cells.feeBalance) : "…"} <span className="dim">in the key cell</span>
