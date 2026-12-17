@@ -79,3 +79,18 @@ test("/ offers a return-by deadline, off by default, refused as the library refu
   await returnBy.getByRole("button", { name: "off" }).click();
   await expect(page.getByText(/--return-by/)).toHaveCount(0);
 });
+
+test("/tokens offers a return-by deadline, off by default, with the rate limit it needs", async ({ page }) => {
+  await page.goto("/tokens");
+  const returnBy = page.locator("dt", { hasText: "return by" }).locator("+ dd");
+  const command = page.locator(".cmdline", { hasText: "session open" });
+  // Off: the token session opens as before, with no deadline in the command.
+  await expect(returnBy.getByRole("button", { name: "off", exact: true })).toHaveCount(0);
+  await expect(command).not.toContainText("--return-by");
+  await returnBy.getByRole("button", { name: "7 d" }).click();
+  // The page sets DEADLINE_MIN_INTERVAL (24) itself, and says the cell's storage grows to 290 CKB.
+  await expect(command).toContainText("--interval 24 --return-by 7d");
+  await expect(page.getByText(/storage is 290 CKB, not 282 CKB/)).toBeVisible();
+  await returnBy.getByRole("button", { name: "off" }).click();
+  await expect(command).not.toContainText("--return-by");
+});
