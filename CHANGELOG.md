@@ -3,7 +3,7 @@
 This project follows [semantic versioning](https://semver.org/). The session lock is
 deployed on CKB **testnet only**; there is no mainnet deployment yet.
 
-## Unreleased (2.7.1 candidate)
+## 2.7.1 (2026-12-17)
 
 ### Fixed
 - `REVIEWED_OWNER_LOCK_BUILDS` lists JoyID's new testnet build, data hash

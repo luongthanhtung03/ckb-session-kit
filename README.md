@@ -4,7 +4,7 @@ Browser-held self-custody sessions for CKB applications.
 
 **Live demo:** [ckb-session-kit.vercel.app](https://ckb-session-kit.vercel.app/) — connect a wallet, sign once to open a session, pay with no popups while the network enforces the limits, sign once to close (CKB testnet).
 
-**Status: v2.7.0 on npm, on CKB testnet (not audited, no mainnet deployment).** Built in the open during my CKBuilder programme.
+**Status: v2.7.1 on npm, on CKB testnet (not audited, no mainnet deployment).** Built in the open during my CKBuilder programme.
 
 | When | Milestone |
 |---|---|
@@ -14,6 +14,7 @@ Browser-held self-custody sessions for CKB applications.
 | w/c 26 Oct | ✅ Delegate, act repeatedly with no wallet dialog, revoke — library + demo (v0.2) |
 | w/c 2 Nov | ✅ Survives reload; ✅ device-loss recovery |
 | w/c 7 Dec | v2.7.0 on npm: deadline revoke, a new session lock on testnet (v1.0 was published on 27 Oct) |
+| w/c 14 Dec | v2.7.1 on npm: JoyID's new testnet lock build reviewed and listed |
 
 ## The problem
 
@@ -44,11 +45,15 @@ The problem is not specific to that application.
 npm install ckb-session-kit
 ```
 
-[ckb-session-kit on npm](https://www.npmjs.com/package/ckb-session-kit) (v2.7.0, ESM, Node 20 or later
+[ckb-session-kit on npm](https://www.npmjs.com/package/ckb-session-kit) (v2.7.1, ESM, Node 20 or later
 and browsers). The API is in [docs/API.md](docs/API.md); the walkthrough in
 [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md); adding a session to an existing CCC
 dApp, with CrowdCell as the example, in
 [docs/integration-walkthrough.md](docs/integration-walkthrough.md).
+
+New in 2.7.1: JoyID's testnet lock build of 10 Dec 2026 (`0x7821abbf…`) is
+reviewed and listed, so JoyID owners on testnet can open sessions again
+(see [Which wallets can own a session](#which-wallets-can-own-a-session)).
 
 New in 2.7.0: a session can carry an on-chain deadline. Once it has passed,
 anyone (a keeper, the app's server, the owner's other device) can send the
@@ -636,7 +641,7 @@ only: one already open follows the type id.
 
 JoyID replaced its testnet lock on 10 Dec 2026 (data hash `0x7821abbf…`). The
 new build adds a SPHINCS+ signature over the same whole-transaction message and
-is listed in `REVIEWED_OWNER_LOCK_BUILDS` after 2.7.0; under 2.7.0 a JoyID owner
+is listed in `REVIEWED_OWNER_LOCK_BUILDS` from 2.7.1; under 2.7.0 a JoyID owner
 on testnet gets `"owner-lock-build-unreviewed"`. See
 [docs/evidence/2026-12-12-joyid-testnet-build.md](docs/evidence/2026-12-12-joyid-testnet-build.md).
 
