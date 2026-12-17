@@ -4,7 +4,7 @@
  *
  * 1. Differential, old against new binary: the generators of
  *    test/property-fuzz.test.ts on legacy lengths (80/112/128/160, and any other
- *    length but the four deadline ones). The deployed binary and the new one must
+ *    length but the four deadline ones). The 2.6.0 binary (0xab41…) and the new one must
  *    return the same code for every group of every case.
  * 2. The new binary against the model (test/fuzz/harness.ts `model`, return mode
  *    written from the design's R1-R5): random transactions whose args often carry
@@ -18,7 +18,7 @@ import { ccc } from "@ckb-ccc/core";
 import { describe, expect, it } from "vitest";
 import { KEY, OWNER, randomArgsCase, randomReturnCase, randomTxCase } from "./fuzz/cases.js";
 import { REVOKE_FEE_CAP } from "../src/lock.js";
-import { type Cells, compare, DEPLOYED_CODE, NEW_LOCK_CODE, SCALE, SEED, skipLock, skipNewLock } from "./fuzz/harness.js";
+import { type Cells, compare, NEW_LOCK_CODE, PREVIOUS_LOCK_CODE, SCALE, SEED, skipNewLock } from "./fuzz/harness.js";
 
 const ONE = !!process.env.FUZZ_ONE;
 const DEADLINE_LENGTHS = new Set([88, 120, 136, 168]);
@@ -32,18 +32,21 @@ function sessionArgsLength(cells: Cells, tx: ccc.Transaction): number {
   return -1;
 }
 
-describe.skipIf(skipLock || skipNewLock)("deadline revoke: old and new binary agree on legacy args", () => {
+// Skipped without the 2.6.0 binary, REQUIRE_LOCK_TESTS or not: CI builds only the current source.
+describe.skipIf(!PREVIOUS_LOCK_CODE || skipNewLock)("deadline revoke: old and new binary agree on legacy args", () => {
   for (const [name, make, base, count] of [
     ["random transactions", randomTxCase, SEED + 7_000_000, 600],
     ["random args bytes", randomArgsCase, SEED + 8_000_000, 300],
   ] as const) {
     it(`${name}: same code from both binaries, every group`, { timeout: 300_000 }, async () => {
+      // Two different binaries, or the comparison says nothing (it did from the 8 Dec deploy to 17 Dec 2026).
+      expect(PREVIOUS_LOCK_CODE!.codeHash).not.toBe(NEW_LOCK_CODE!.codeHash);
       const failures: string[] = [];
       const codes = new Map<number, number>();
       let compared = 0;
       const seeds = ONE ? [SEED] : Array.from({ length: Math.round(count * SCALE) }, (_, i) => base + i);
       for (const seed of seeds) {
-        const old = await make(seed, { lockCode: DEPLOYED_CODE });
+        const old = await make(seed, { lockCode: PREVIOUS_LOCK_CODE! });
         if (DEADLINE_LENGTHS.has(sessionArgsLength(old.cells, old.tx))) continue; // the one place they differ by design
         const neu = await make(seed, { lockCode: NEW_LOCK_CODE! });
         const a = await old.cells.run(old.tx);
@@ -52,7 +55,7 @@ describe.skipIf(skipLock || skipNewLock)("deadline revoke: old and new binary ag
         const ca = a.map((r) => r.code);
         const cb = b.map((r) => r.code);
         for (const c of ca) codes.set(c, (codes.get(c) ?? 0) + 1);
-        if (JSON.stringify(ca) !== JSON.stringify(cb)) failures.push(`seed ${seed}: deployed ${ca.join(",")} != new ${cb.join(",")}`);
+        if (JSON.stringify(ca) !== JSON.stringify(cb)) failures.push(`seed ${seed}: old ${ca.join(",")} != new ${cb.join(",")}`);
         if (cb.some((c) => Number.isNaN(c))) failures.push(`seed ${seed}: new binary crashed`);
       }
       expect(failures).toEqual([]);
