@@ -11,7 +11,7 @@ import {
 } from "ckb-session-kit";
 import { useEffect, useState } from "react";
 import { RETURN_BY, returnByMs, showDeadline, type ReturnBy } from "./deadline";
-import { describeWait, spendWait, type SpendWait } from "./interval";
+import { addBorn, bornBlock, bornMissing, describeWait, spendWait, type BornBlocks, type SpendWait } from "./interval";
 import type { Tip } from "./Terminal";
 
 export const explorerTx = (h: string) => `https://testnet.explorer.nervos.org/transaction/${h}`;
@@ -314,34 +314,29 @@ export function DeadlineRow({ deadline, now }: { deadline?: bigint; now: Date })
 
 /**
  * The rate limit's countdown for a session's cells (see interval.ts): the
- * block each cell was committed in is looked up once per transaction, and the
- * wait follows the tip as the page polls it. "unknown" (pay as before) with no
- * rate limit, no cells yet, or a tip that cannot be read.
+ * block each cell was committed in is looked up until it is known (again on
+ * every new tip or cell refresh: a cell is listed as soon as its transaction is
+ * sent, before it has a block), and the wait follows the tip as the page polls
+ * it. "unknown" (pay as before) with no rate limit, no cells yet, or a tip that
+ * cannot be read.
  */
 export function useSpendWait(client: ccc.Client, minInterval: bigint | undefined, cells: ccc.Cell[] | undefined, chain: Tip): SpendWait {
-  const [born, setBorn] = useState<ReadonlyMap<string, bigint | null>>(new Map());
+  const [born, setBorn] = useState<BornBlocks>(new Map());
   const txs = cells && minInterval ? [...new Set(cells.map((c) => c.outPoint.txHash))] : [];
-  const missing = txs.filter((h) => !born.has(h));
-  const key = missing.join(",");
+  const key = bornMissing(txs, born).join(",");
   useEffect(() => {
     if (!key) return;
-    let alive = true;
     Promise.all(
       key.split(",").map(async (h) => {
         try {
-          const b = (await client.getTransaction(h))?.blockNumber;
-          return [h, b === undefined || b === null ? null : ccc.numFrom(b)] as const;
+          return [h, bornBlock(await client.getTransaction(h))] as const;
         } catch {
-          return [h, null] as const; // left out, as matureCells leaves it out
+          return [h, null] as const; // left out until the next try
         }
       }),
-    ).then((found) => {
-      if (alive) setBorn((m) => new Map([...m, ...found]));
-    });
-    return () => {
-      alive = false;
-    };
-  }, [client, key]);
+      // Never dropped for a newer lookup: a block number stays right, and addBorn keeps it.
+    ).then((found) => setBorn((m) => addBorn(m, found)));
+  }, [client, key, cells, chain.tip]);
   if (!cells || !minInterval) return { kind: "unknown" };
   return spendWait(minInterval, chain.down ? undefined : chain.tip, txs.map((h) => born.get(h)));
 }

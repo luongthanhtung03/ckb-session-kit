@@ -34,6 +34,34 @@ export function spendWait(minInterval: bigint, tip: bigint | undefined, born: (b
   return blocks > 0n ? { kind: "wait", blocks } : { kind: "ready" };
 }
 
+/** Transaction hash → the block it was committed in, or null if the last lookup failed. */
+export type BornBlocks = ReadonlyMap<string, bigint | null>;
+
+/**
+ * What a lookup says about a cell's block: the block; `undefined` while its
+ * transaction is pending or proposed (CCC's client lists the outputs of a
+ * transaction it just sent as cells before they are committed); `null` if the
+ * node does not know it.
+ */
+export function bornBlock(tx: { status: string; blockNumber?: bigint } | undefined): bigint | null | undefined {
+  if (tx?.blockNumber !== undefined) return tx.blockNumber;
+  return tx?.status === "pending" || tx?.status === "proposed" ? undefined : null;
+}
+
+/** The transactions to look up (again): only a block number is final, so a pending or failed one is asked again. */
+export const bornMissing = (txs: string[], born: BornBlocks): string[] => txs.filter((h) => typeof born.get(h) !== "bigint");
+
+/** `born` with the answers added. A late "pending" or failure never replaces a block already found. */
+export function addBorn(born: BornBlocks, found: (readonly [string, bigint | null | undefined])[]): BornBlocks {
+  const next = new Map(born);
+  for (const [h, b] of found) {
+    if (typeof next.get(h) === "bigint") continue;
+    if (b === undefined) next.delete(h);
+    else next.set(h, b);
+  }
+  return next;
+}
+
 /** About how long a testnet block takes, for the minutes shown (24 blocks: ~3–4 min). */
 export const BLOCK_SECONDS = 9;
 

@@ -30,11 +30,12 @@
   },
   "scripts": {
     "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
-    "typecheck": "tsc --noEmit && tsc -p examples && tsc -p e2e && tsc -p scripts",
+    "typecheck": "tsc --noEmit && tsc -p examples && tsc -p e2e && tsc -p e2e/live-wallet && tsc -p scripts",
     "check:lock-hash": "node scripts/check-lock-hash.mjs",
     "evidence": "node scripts/evidence.mjs",
     "test": "vitest run",
     "e2e": "playwright test -c e2e",
+    "e2e:live-wallet": "playwright test -c e2e/live-wallet",
     "smoke:testnet": "tsx scripts/testnet-smoke.ts",
     "demo": "npm run build && npm run dev -w demo",
     "build:demo": "npm run build && npm run build -w demo",
