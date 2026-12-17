@@ -61,8 +61,10 @@ export type TxRecord = { txHash: ccc.Hex; blockNumber: bigint; txIndex: bigint; 
  */
 export async function scanBoard(client: ccc.Client, boardLock: ccc.Script, board: PlaceBoard, scan: BoardScan): Promise<BoardScan> {
   // Read before listing: blocks up to `settled` were final before the listing started.
-  // A lower tip (the other RPC host, a block behind) only confirms less.
-  const settled = (await client.getTip()) - REORG_DEPTH;
+  // A lower tip (the other RPC host, a block behind) only confirms less. The listing
+  // comes from the indexer, so a block counts only once the indexer has it too:
+  // confirming a block the indexer has not reached would skip its placements for good.
+  const settled = (await listedTip(client)) - REORG_DEPTH;
   const listed: TxRecord[] = [];
   const queued = new Set<string>();
   for await (const rec of client.findTransactions(
@@ -120,6 +122,22 @@ export async function scanBoard(client: ccc.Client, boardLock: ccc.Script, board
   }
   next.placements = [...next.confirmed, ...recent];
   return next;
+}
+
+/**
+ * The highest block both the node and its indexer have: the lower of `getTip`
+ * and `get_indexer_tip`. A client without a JSON-RPC requestor (a test double)
+ * gives the node's tip only. A failed indexer call fails the poll, to retry.
+ */
+export async function listedTip(client: ccc.Client): Promise<bigint> {
+  const nodeTip = await client.getTip();
+  const requestor = (client as { requestor?: { request(method: string, params: unknown[]): Promise<unknown> } }).requestor;
+  if (!requestor) return nodeTip;
+  const res = (await requestor.request("get_indexer_tip", [])) as { block_number?: string } | null;
+  // No indexer tip yet (an empty indexer): nothing is listed, so nothing may be confirmed.
+  if (!res?.block_number) return REORG_DEPTH - 1n;
+  const indexerTip = BigInt(res.block_number);
+  return indexerTip < nodeTip ? indexerTip : nodeTip;
 }
 
 /** No answer about the transaction yet: ask again on the next poll. */

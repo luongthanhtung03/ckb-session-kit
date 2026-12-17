@@ -7,7 +7,7 @@
 import { ccc } from "@ckb-ccc/core";
 import { describe, expect, it } from "vitest";
 import { applyPlacements, encodePlacement, PLACE_BOARD, type Pixel } from "../../../src/place.js";
-import { emptyScan, REORG_DEPTH, scanBoard, type BoardScan } from "./chain";
+import { emptyScan, listedTip, REORG_DEPTH, scanBoard, type BoardScan } from "./chain";
 
 const CKB = 100_000_000n;
 const board = PLACE_BOARD;
@@ -45,6 +45,8 @@ function mockChain() {
   const txs = new Map<string, ccc.Transaction>();
   const chain = {
     tip: 0n,
+    /** The indexer's tip when it lags the node; undefined = in step (and no requestor, as before). */
+    indexerTip: undefined as bigint | undefined,
     blocks: new Map<bigint, ccc.Hex[]>(),
     getTransactionCalls: 0,
     add(n: number, pixels: Pixel[]): ccc.Hex {
@@ -55,10 +57,14 @@ function mockChain() {
   };
   const client = {
     getTip: async () => chain.tip,
+    get requestor() {
+      if (chain.indexerTip === undefined) return undefined;
+      return { request: async (m: string) => (m === "get_indexer_tip" ? { block_number: "0x" + chain.indexerTip!.toString(16) } : null) };
+    },
     async *findTransactions(key: { filter: { blockRange: [bigint, bigint] } }) {
       const from = key.filter.blockRange[0];
       for (const n of [...chain.blocks.keys()].sort((a, b) => (a < b ? -1 : 1))) {
-        if (n < from || n > chain.tip) continue;
+        if (n < from || n > (chain.indexerTip ?? chain.tip)) continue;
         for (const [i, txHash] of chain.blocks.get(n)!.entries()) {
           yield { txHash, blockNumber: n, txIndex: BigInt(i), cells: [{ isInput: true }] };
         }
@@ -176,5 +182,30 @@ describe("scanBoard across a reorg", () => {
     chain.blocks.set(6n, [chain.add(2, [{ x: 8, y: 8, colour: 13 }])]);
     await expect(scanBoard(client, boardLock, board, scan)).rejects.toThrow("rpc down");
     expect({ ...scan, known: [...scan.known] }).toEqual(before);
+  });
+});
+
+describe("scanBoard with an indexer behind the node", () => {
+  it("never confirms a block the indexer has not listed yet", async () => {
+    const { chain, client } = mockChain();
+    chain.tip = 100n;
+    chain.indexerTip = 70n; // 30 blocks behind: node tip - REORG_DEPTH = 88 > 70
+    const tx = chain.add(7, [{ x: 3, y: 4, colour: 5 }]);
+    chain.blocks.set(80n, [tx]);
+    expect(await listedTip(client)).toBe(70n);
+    let scan = await scanBoard(client, boardLock, board, emptyScan());
+    expect(colourAt(scan, 3, 4)).toBeUndefined();
+    expect(scan.fromBlock).toBe(70n - REORG_DEPTH + 1n);
+    chain.indexerTip = 100n; // caught up
+    scan = await scanBoard(client, boardLock, board, scan);
+    expect(colourAt(scan, 3, 4)).toBe(5);
+  });
+
+  it("confirms nothing while the indexer reports no tip", async () => {
+    const { chain, client } = mockChain();
+    chain.tip = 100n;
+    chain.indexerTip = 0n;
+    const scan = await scanBoard(client, boardLock, board, emptyScan());
+    expect(scan.fromBlock).toBe(0n);
   });
 });
