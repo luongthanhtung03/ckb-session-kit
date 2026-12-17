@@ -512,7 +512,8 @@ export default function PayPerReadTokens() {
                   {returnByMs(returnBy) !== undefined && ` --interval ${DEADLINE_MIN_INTERVAL} --return-by ${returnBy}`}
                 </Prompt>
                 <p className="hint">
-                  # {toPut.toString()} tokens into the session, held in a cell that needs 300 CKB of storage, plus
+                  # {toPut.toString()} tokens into the session, held in a cell given {ckb(TOKEN_BUDGET)} (it needs{" "}
+                  {ckb(TOKEN_CELL)} of storage, {ckb(TOKEN_CELL + DEADLINE_CELL_EXTRA)} with --return-by), plus
                   a ~62–64 CKB key cell for fees (sized to your wallet&apos;s lock). Tokens and CKB all come back
                   when you close. Needs ~365 testnet CKB, counting the ~142 CKB your token cell already holds:{" "}
                   <a href="https://faucet.nervos.org/">faucet</a>.
