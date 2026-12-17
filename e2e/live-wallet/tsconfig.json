@@ -1,0 +1,7 @@
+{
+  // Type-checks the live wallet checks (npm run typecheck). They import the
+  // scripts' key loader, so the root is the repository's.
+  "extends": "../../tsconfig.json",
+  "compilerOptions": { "noEmit": true, "rootDir": "../..", "types": ["node"] },
+  "include": ["*.ts"]
+}

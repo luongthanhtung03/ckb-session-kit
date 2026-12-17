@@ -43,3 +43,6 @@ next-env.d.ts
 # playwright output
 e2e/test-results/
 e2e/playwright-report/
+e2e/live-wallet/test-results/
+# the live wallet checks' browser profile: it holds open sessions' keys
+e2e/live-wallet/.profile/
