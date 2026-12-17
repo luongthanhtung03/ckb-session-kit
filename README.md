@@ -4,7 +4,7 @@ Browser-held self-custody sessions for CKB applications.
 
 **Live demo:** [ckb-session-kit.vercel.app](https://ckb-session-kit.vercel.app/) — connect a wallet, sign once to open a session, pay with no popups while the network enforces the limits, sign once to close (CKB testnet).
 
-**Status: v2.7.1 on npm, on CKB testnet (not audited, no mainnet deployment).** Built in the open during my CKBuilder programme.
+**Status: v2.8.0 on npm, on CKB testnet (not audited, no mainnet deployment).** Built in the open during my CKBuilder programme.
 
 | When | Milestone |
 |---|---|
@@ -15,6 +15,7 @@ Browser-held self-custody sessions for CKB applications.
 | w/c 2 Nov | ✅ Survives reload; ✅ device-loss recovery |
 | w/c 7 Dec | v2.7.0 on npm: deadline revoke, a new session lock on testnet (v1.0 was published on 27 Oct) |
 | w/c 14 Dec | v2.7.1 on npm: JoyID's new testnet lock build reviewed and listed |
+| w/c 14 Dec | v2.8.0 on npm: subscriptions with a deadline (proven on testnet); the demo offers a deadline on every page |
 
 ## The problem
 
@@ -45,11 +46,17 @@ The problem is not specific to that application.
 npm install ckb-session-kit
 ```
 
-[ckb-session-kit on npm](https://www.npmjs.com/package/ckb-session-kit) (v2.7.1, ESM, Node 20 or later
+[ckb-session-kit on npm](https://www.npmjs.com/package/ckb-session-kit) (v2.8.0, ESM, Node 20 or later
 and browsers). The API is in [docs/API.md](docs/API.md); the walkthrough in
 [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md); adding a session to an existing CCC
 dApp, with CrowdCell as the example, in
 [docs/integration-walkthrough.md](docs/integration-walkthrough.md).
+
+New in 2.8.0: `openSubscription` takes a `deadline`, as `openSession` does:
+after it, anyone (a keeper included) may return what is left to the
+subscriber, with no signature. Proven on testnet with
+`npm run smoke:subscription-deadline`. The demo offers a "return by" choice
+on every page.
 
 New in 2.7.1: JoyID's testnet lock build of 10 Dec 2026 (`0x7821abbf…`) is
 reviewed and listed, so JoyID owners on testnet can open sessions again
