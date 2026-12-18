@@ -3,12 +3,13 @@
 import { ccc, useCcc, useSigner } from "@ckb-ccc/connector-react";
 import { cancelSubscription, DEADLINE_MIN_INTERVAL, openSubscription, type SessionLockDeployment, type Subscription } from "ckb-session-kit";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { DEADLINE_CELL_EXTRA, parseDeadline, returnByMs, subscribeWith, subscriptionReturnByProblem, type ReturnBy } from "../deadline";
+import { DEADLINE_CELL_EXTRA, parseDeadline, returnByMs, showDeadline, subscribeWith, subscriptionReturnByProblem, type ReturnBy } from "../deadline";
 import { deployment, subscriptionCells } from "../deployments";
 import { ckb, DeadlineRow, describeFailure, explorerAddr, explorerTx, Footer, Log, Nav, ReturnByPicker, short, type LogEntry } from "../shared";
 import { Prompt, Terminal } from "../Terminal";
 import { demoToken, mintDemoToken } from "../tokens/token";
 import { BUDGET, CHARGER, PAY_TO, PERIOD_BLOCKS, PRICE, TOKEN_PRICE, TOKEN_UNITS } from "./config";
+import { chooseSubscription, deadlineKey, discoverSubscriptions, type FoundSubscription } from "./discover";
 import { termsFor, type Asset } from "./terms";
 
 /**
@@ -63,11 +64,24 @@ export default function Subscribe() {
   const [lockHash, setLockHash] = useState<ccc.Hex>();
   /** The fixed terms for this wallet and asset, without a deadline. */
   const [terms, setTerms] = useState<Subscription>();
-  const [kept, setKept] = useState<Kept>();
-  /** The subscription this browser follows: the terms, plus the deadline its opening chose. */
+  /** What this browser kept of its last opening for this wallet and asset (localStorage): a fast path, and the account id. */
+  const [stored, setKept] = useState<Kept>();
+  /**
+   * This wallet's open subscriptions (these terms, any deadline) found on-chain,
+   * the source of truth: they show in any browser, storage or not. Undefined
+   * until the first lookup answers.
+   */
+  const [found, setFound] = useState<FoundSubscription[]>();
+  /** The subscription the user picked among several (a `deadlineKey`). */
+  const [picked, setPicked] = useState<string>();
+  /** The one followed (a `deadlineKey`), undefined when there is none. */
+  const chosen = chooseSubscription(found, stored, picked);
+  /** What this browser kept, when it is about the subscription followed: only then does its account id apply. */
+  const kept = stored && chosen === deadlineKey(stored.deadline) ? stored : undefined;
+  /** The subscription this page follows: the terms, plus the deadline in its lock. */
   const sub = useMemo(
-    () => (terms && kept?.deadline !== undefined ? { ...terms, deadline: BigInt(kept.deadline) } : terms),
-    [terms, kept],
+    () => (terms && chosen !== undefined && chosen !== "none" ? { ...terms, deadline: BigInt(chosen) } : terms),
+    [terms, chosen],
   );
   const [returnBy, setReturnBy] = useState<ReturnBy>("off");
   const [now, setNow] = useState(new Date());
@@ -108,6 +122,8 @@ export default function Subscribe() {
     setOnchain(undefined);
     setHasCells(false);
     setCellsUnder(undefined);
+    setFound(undefined);
+    setPicked(undefined);
     if (!signer) {
       setAddress(undefined);
       setLockHash(undefined);
@@ -135,6 +151,24 @@ export default function Subscribe() {
   useEffect(() => {
     view.current++;
   }, [signer, client, sub, kept, asset]);
+
+  // The chain's list of this wallet's subscriptions, polled with the status.
+  useEffect(() => {
+    if (!terms) return;
+    let stale = false;
+    const look = () =>
+      discoverSubscriptions(client, terms).then(
+        (f) => !stale && setFound(f),
+        // Unreachable: keep the last answer; with none yet, what this browser kept is all there is.
+        () => !stale && setFound((f) => f ?? []),
+      );
+    look();
+    const t = setInterval(look, 15_000);
+    return () => {
+      stale = true;
+      clearInterval(t);
+    };
+  }, [client, terms]);
 
   const refresh = useCallback(async () => {
     if (!sub) return;
@@ -234,6 +268,7 @@ export default function Subscribe() {
           const k: Kept = { openTx: s.openTx!, account, ...(s.deadline !== undefined && { deadline: s.deadline.toString() }) };
           saveKept(lockHash, asset, k);
           setKept(k);
+          setPicked(undefined);
         },
       });
       push({ level: "ok", text: `subscribed · first period paid (${amt(price)})`, hash: txHash });
@@ -287,8 +322,13 @@ export default function Subscribe() {
         const back = asset === "token" ? `${amt(r.refundedTokens ?? 0n)} and ${ckb(r.refunded)}` : ckb(r.refunded);
         push({ level: "ok", text: `cancelled · ${back} back to your wallet`, hash: r.txHash });
       }
-      saveKept(lockHash, asset, undefined);
-      setKept(undefined);
+      // What this browser kept goes only if it was about this subscription; the chain's list drops it at once.
+      if (kept) {
+        saveKept(lockHash, asset, undefined);
+        setKept(undefined);
+      }
+      setFound((f) => f?.filter((x) => deadlineKey(x.deadline) !== chosen));
+      setPicked(undefined);
       setStatus(undefined);
       setNotes(undefined);
       setOnchain(undefined);
@@ -317,6 +357,10 @@ export default function Subscribe() {
 
   const left = status?.paidThroughBlock ? BigInt(status.paidThroughBlock) - BigInt(status.tip) : undefined;
   const open_ = hasCells;
+  /** The subscription followed is one the chain lists (its cells may not be read yet). */
+  const onChain = found?.some((f) => deadlineKey(f.deadline) === chosen) ?? false;
+  /** Something to show: what this browser kept, or what the chain holds. */
+  const following = !!kept || open_ || onChain;
   const withDeadline = returnByMs(returnBy) !== undefined;
   const returnByProblem = subscriptionReturnByProblem(returnBy, PERIOD_BLOCKS);
 
@@ -380,7 +424,7 @@ export default function Subscribe() {
           </dl>
         </section>
 
-        {signer && !kept && !open_ && (
+        {signer && found !== undefined && !following && (
           <section className="block">
             <h2>subscribe</h2>
             {asset === "ckb" ? (
@@ -438,7 +482,7 @@ export default function Subscribe() {
           </section>
         )}
 
-        {signer && (kept || open_) && (
+        {signer && following && (
           <section className="block">
             <h2>subscription</h2>
             <Prompt path="~/subscription">subscription status</Prompt>
@@ -465,8 +509,8 @@ export default function Subscribe() {
                   </span>
                 ) : !kept ? (
                   <span className="bad">
-                    ○ opened from another browser: this one does not hold its account id, so the creator will not
-                    serve it here. You can still cancel.
+                    ○ found on-chain, opened from another browser (or this one&apos;s storage was cleared): its account
+                    id is not here, so the creator will not serve the notes in this browser. You can still cancel.
                   </span>
                 ) : refused ? (
                   <span className="bad">
@@ -498,6 +542,36 @@ export default function Subscribe() {
                 </>
               )}
               <DeadlineRow deadline={sub?.deadline} now={now} />
+              {!!found?.length && (
+                <>
+                  <dt>on-chain</dt>
+                  <dd>
+                    {found.length === 1 ? (
+                      <span className="ok">1 open subscription for this wallet, read from the chain</span>
+                    ) : (
+                      <>
+                        <span className="ok">{found.length} open subscriptions for this wallet:</span>{" "}
+                        {found.map((f, i) => {
+                          const key = deadlineKey(f.deadline);
+                          const label = `#${i + 1} ${f.deadline === undefined ? "no deadline" : `return by ${showDeadline(f.deadline, now).text}`}`;
+                          return (
+                            <span key={key}>
+                              {i > 0 && " · "}
+                              {key === chosen ? (
+                                <span className="ok">{label}</span>
+                              ) : (
+                                <button className="link" disabled={busy} onClick={() => setPicked(key)}>
+                                  {label}
+                                </button>
+                              )}
+                            </span>
+                          );
+                        })}
+                      </>
+                    )}
+                  </dd>
+                </>
+              )}
               {kept && (
                 <>
                   <dt>opened</dt>
@@ -531,7 +605,7 @@ export default function Subscribe() {
           )}
         </section>
 
-        {signer && (kept || open_) && (
+        {signer && following && (
           <section className="block">
             <h2>cancel</h2>
             <Prompt path="~/subscription">subscription cancel</Prompt>

@@ -17,6 +17,12 @@ unchanged since 2.8.0.
   subscription deadlines.
 
 ### Fixed
+- Demo: /subscribe found an open subscription with a deadline only in the
+  browser that opened it (localStorage). It now reads the wallet's open
+  subscriptions from the chain (one indexer prefix search on the
+  subscription's args, every deployment), shows them with empty storage, and
+  lets you pick when there are several. localStorage still holds the account
+  id, which the chain cannot give.
 - Demo: the rate-limit countdown did not show after an open or a payment, and
   the pay button stayed enabled. A cell is listed before its transaction has a
   block, and the page kept that first empty answer; it now asks again until the
