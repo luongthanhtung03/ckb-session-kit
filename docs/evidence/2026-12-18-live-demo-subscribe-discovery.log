@@ -1,0 +1,14 @@
+2026-12-18T16:44:34.917Z --- subscribe discovery: /subscribe
+2026-12-18T16:44:44.677Z   wallet ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqf3zkscv3acyhndwm4h4pujvfk266l5kwqy0z494 · 296270.65805838 CKB
+2026-12-18T16:44:47.735Z   [23:44:47] OK subscribed · first period paid (2 CKB) · tx 0x777c52b8…022b9359: 0x777c52b8879ea4ebbc8484c1d6c89b6cdd63f7043d0e3ce4ed26e1b9022b9359 https://testnet.explorer.nervos.org/transaction/0x777c52b8879ea4ebbc8484c1d6c89b6cdd63f7043d0e3ce4ed26e1b9022b9359
+2026-12-18T16:44:47.744Z   return by (kept in this browser): 19 Dec 2026, 00:44 GMT+7
+2026-12-18T16:45:14.850Z   committed 0x777c52b8879ea4ebbc8484c1d6c89b6cdd63f7043d0e3ce4ed26e1b9022b9359 in block 23429517
+2026-12-18T16:45:14.866Z   localStorage cleared (1 subscribe record(s) among it); reloading
+2026-12-18T16:45:19.543Z   after reload, no storage: state "○ found on-chain, opened from another browser (or this one's storage was cleared): its account id is not here, so the creator will not serve the notes in this browser. You can still cancel."
+2026-12-18T16:45:19.555Z   return by (read from the chain): 19 Dec 2026, 00:44 GMT+7
+2026-12-18T16:45:19.577Z   on-chain: 1 open subscription for this wallet, read from the chain · balance …
+2026-12-18T16:45:22.348Z   [23:45:21] OK cancelled · 171 CKB back to your wallet · tx 0x584c5251…5cff9d1b: 0x584c525189eb9b63522c0081e4384b4bc3904aa15873925fe93633bd5cff9d1b https://testnet.explorer.nervos.org/transaction/0x584c525189eb9b63522c0081e4384b4bc3904aa15873925fe93633bd5cff9d1b
+2026-12-18T16:45:22.929Z   committed 0x777c52b8879ea4ebbc8484c1d6c89b6cdd63f7043d0e3ce4ed26e1b9022b9359 in block 23429517
+2026-12-18T16:45:59.856Z   committed 0x584c525189eb9b63522c0081e4384b4bc3904aa15873925fe93633bd5cff9d1b in block 23429520
+2026-12-18T16:46:05.439Z   wallet now 296268.65780098 CKB · cost 2.0002574 CKB (first period + fees)
+2026-12-18T16:46:05.441Z page errors: console.error: Failed to load resource: the server responded with a status of 402 (Payment Required) | console.error: Failed to load resource: net::ERR_NETWORK_IO_SUSPENDED | console.error: Failed to load resource: net::ERR_NETWORK_IO_SUSPENDED | console.error: Failed to load resource: net::ERR_NETWORK_IO_SUSPENDED | console.error: Failed to load resource: net::ERR_NETWORK_IO_SUSPENDED | console.error: Failed to load resource: the server responded with a status of 402 (Payment Required)
