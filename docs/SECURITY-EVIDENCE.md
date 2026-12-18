@@ -497,6 +497,10 @@ Error codes are from `enum Error` in `main.rs`. Each test name is in
   the browser with nothing sent, then 61 CKB paid to the one allowed recipient;
   on /tokens 2 demo tokens paid from a token session
   ([log](evidence/2026-12-18-live-demo-all-pages.log)).
+  Also on 18 Dec, /subscribe with an empty browser store: a subscription opened
+  with a 1 h return-by was found from the chain after localStorage was cleared,
+  with the same deadline, then cancelled with everything back to the subscriber
+  ([log](evidence/2026-12-18-live-demo-subscribe-discovery.log)).
 - **CKB-VM and library tests** ([`test/subscription-deadline.test.ts`](../test/subscription-deadline.test.ts),
   every transaction the library builds run through the deployed binary): "a
   charge before the deadline: the price to payTo, the change under the same
