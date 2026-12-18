@@ -17,13 +17,20 @@ import { ccc } from "@ckb-ccc/core";
 import { DEADLINE_CAPABLE_BINARIES, decodeSessionArgs, subscriptionLock, type SessionLockDeployment, type Subscription } from "ckb-session-kit";
 import { everyDeployment } from "../deployments";
 
-/** An open subscription found on-chain: one lock with at least one live cell. */
+/**
+ * An open subscription found on-chain: one deadline (or none) with at least one
+ * live cell. The page follows a subscription by its terms and deadline and finds
+ * its cells under any deployment, so the same deadline under two deployments (a
+ * no-deadline subscription opened before and after the 8 Dec redeploy) is one
+ * entry: a cancel sweeps the first deployment holding cells, and the next lookup
+ * lists the other one again.
+ */
 export interface FoundSubscription {
-  /** The deployment its cells are under (current first, then legacy). */
+  /** The first deployment its cells were found under (current first, then legacy). */
   deployment: SessionLockDeployment;
   /** The deadline its args carry (raw since), if any. */
   deadline?: bigint;
-  /** Live cells under its lock (at most `DISCOVER_MAX_CELLS` read per deployment). */
+  /** Live cells with this deadline, every deployment (at most `DISCOVER_MAX_CELLS` read per deployment). */
   cells: number;
 }
 
@@ -87,7 +94,7 @@ export async function discoverSubscriptions(
       if (++read > DISCOVER_MAX_CELLS) break;
       const match = matchSubscription(cell.cellOutput.lock, deployment, terms);
       if (!match) continue;
-      const key = cell.cellOutput.lock.hash();
+      const key = deadlineKey(match.deadline);
       const seen = found.get(key);
       if (seen) seen.cells++;
       else found.set(key, { deployment, ...match, cells: 1 });

@@ -88,7 +88,7 @@ describe("discoverSubscriptions", () => {
     expect(asked.map((k) => ccc.Script.from(k.script).args)).toEqual([baseArgs(deployment, terms), baseArgs(legacy, terms)]);
   });
 
-  it("lists every subscription of these terms, current deployment first, and nothing else", async () => {
+  it("lists every subscription of these terms, current deployment first, and nothing else (no-deadline under both = one)", async () => {
     const { client } = indexer([
       cellUnder(subscriptionLock(legacy, terms)),
       cellUnder(subscriptionLock(deployment, terms)),
@@ -102,10 +102,21 @@ describe("discoverSubscriptions", () => {
       cellUnder(withArgs(deployment, baseArgs(deployment, terms) + "00".repeat(8))),
     ]);
     expect(await discoverSubscriptions(client, terms, [deployment, legacy])).toEqual([
-      { deployment, cells: 1 },
+      { deployment, cells: 2 },
       { deployment, deadline: OTHER_DEADLINE, cells: 1 },
-      { deployment: legacy, cells: 1 },
     ]);
+  });
+
+  it("lists one entry per deadline: the same deadline under the current and a legacy deployment is one subscription", async () => {
+    const { client } = indexer([
+      cellUnder(subscriptionLock(legacy, terms)),
+      cellUnder(subscriptionLock(deployment, terms)),
+      cellUnder(subscriptionLock(deployment, terms)),
+    ]);
+    const found = await discoverSubscriptions(client, terms, [deployment, legacy]);
+    expect(found).toEqual([{ deployment, cells: 3 }]);
+    // Keys are unique, so the page's picker and its React keys tell entries apart.
+    expect(new Set(found.map((f) => deadlineKey(f.deadline))).size).toBe(found.length);
   });
 
   it("finds nothing for a wallet with no subscription", async () => {
