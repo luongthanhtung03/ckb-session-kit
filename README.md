@@ -56,7 +56,8 @@ New in 2.8.0: `openSubscription` takes a `deadline`, as `openSession` does:
 after it, anyone (a keeper included) may return what is left to the
 subscriber, with no signature. Proven on testnet with
 `npm run smoke:subscription-deadline`. The demo offers a "return by" choice
-on every page.
+on every page that opens a session or a subscription: the session page, /read,
+/place, /tokens, /listen and /subscribe (see [Try it](#try-it)).
 
 New in 2.7.1: JoyID's testnet lock build of 10 Dec 2026 (`0x7821abbf…`) is
 reviewed and listed, so JoyID owners on testnet can open sessions again
@@ -174,7 +175,37 @@ The pages read and send through `https://testnet.ckb.dev/`, then
 `https://testnet.ckbapp.dev/`, over HTTPS only, with CCC's 30 s timeout per node
 (`demo/app/nodes.ts`). testnet.ckb.dev is first because it is one node and shows
 a just-spent input as spent at once; testnet.ckbapp.dev balances over two. The
-API routes use CCC's default `ClientPublicTestnet`.
+API routes use CCC's default `ClientPublicTestnet`. A node that cannot be
+reached during a page's own 10 s refresh changes nothing on the page: it keeps
+what it last showed and the next poll tries again.
+
+Every page that opens a session or a subscription (the session page, /read,
+/place, /tokens, /listen, /subscribe) offers a **return by** choice: off (the
+default), 1 h, 24 h or 7 d. With one, the opening writes a deadline into the
+session's lock (`openSession`'s or `openSubscription`'s `deadline`); after it,
+anyone, a keeper included, may send what is left back to the wallet with no
+signature. A deadline needs a rate limit of at least 24 blocks
+(`DEADLINE_MIN_INTERVAL`, about 3 to 4 minutes) between payments: /read,
+/place, /tokens and /listen set it, the session page asks for `--interval 24`
+or more and will not open without it, and on /subscribe the 60-block period is
+the rate limit. The cell holds 8 CKB more. With a rate limit, the pay button
+waits and counts down the blocks to the next allowed payment ("next payment in
+N blocks") instead of sending one the lock would refuse. The session status and
+the recover panel show the deadline. The pages never offer a value
+`openSession` would refuse, such as a deadline before the session expires.
+
+`npm run e2e:live-wallet` drives the pages with a test wallet in a real browser
+on testnet, against the demo's production build run locally (opt-in: it spends
+testnet CKB and refuses to start without `LIVE_WALLET=1`; see
+`e2e/live-wallet/playwright.config.ts`). The runs of 17 to 19 Dec 2026 opened a
+session with a 1 h deadline on each of the five session pages, paid after the
+24-block wait and closed it, and on /subscribe subscribed with a 1 h deadline
+and cancelled, once with the browser's storage cleared in between:
+[docs/evidence/2026-12-17-live-demo-deadline.log](docs/evidence/2026-12-17-live-demo-deadline.log),
+[2026-12-18-live-demo-all-pages.log](docs/evidence/2026-12-18-live-demo-all-pages.log),
+[2026-12-18-live-demo-subscribe-discovery.log](docs/evidence/2026-12-18-live-demo-subscribe-discovery.log),
+[2026-12-19-live-demo-listen.log](docs/evidence/2026-12-19-live-demo-listen.log);
+summary in [docs/SECURITY-EVIDENCE.md](docs/SECURITY-EVIDENCE.md).
 
 New here? [`docs/WALKTHROUGH.md`](docs/WALKTHROUGH.md) tours every demo page on
 testnet in about fifteen minutes, with one wallet.
@@ -340,7 +371,12 @@ the session key, with no wallet popup. The pixels travel in the payment's memo
 (`"px1"` + `x, y, colour` per pixel); the board is rebuilt from the chain by
 reading those memos in chain order, counting only payments that carry exactly one
 memo, signed by the payer, for at least the price. No server, no database:
-[`src/place.ts`](src/place.ts).
+[`src/place.ts`](src/place.ts). The page's reader
+([`demo/app/place/chain.ts`](demo/app/place/chain.ts)) follows chain
+reorganisations: blocks at least 12 below the tip (and below the indexer's tip)
+are kept as confirmed, the blocks above are listed again on every poll, so a
+placement from an orphaned block leaves the board and one included again at
+another height takes its new place in the order.
 
 `npm run smoke:place` paints "CKB" on testnet. Run on 14 Oct 2026:
 [board cells created](https://testnet.explorer.nervos.org/transaction/0x2dbcf33a2c8360a1ad2a7984f2f1331f345b0c9874511e7f5c7f828db24dea1f)
@@ -356,7 +392,12 @@ generative tracks (Web Audio, composed per minute on the server). Open a session
 once; while it plays, the session key pays 0.5 CKB for the next minute 30 s
 before it is needed, with memo `listen:<track>:<minute>`, and the server releases
 that minute only to the key that paid for it (`verifyAccess`). Pause, and the
-payments stop. No database.
+payments stop. No database. With a return-by deadline the lock allows one
+payment per 24 blocks and a minute plays in less, so each minute plays and
+then the player waits for the next payment; the meter never sends one before
+the countdown says it may (checked on testnet on 19 Dec 2026,
+[docs/evidence/2026-12-19-live-demo-listen.log](docs/evidence/2026-12-19-live-demo-listen.log)).
+Off, the default, plays straight through.
 
 `npm run smoke:listen` runs it on testnet with the server's own gating. Run on 14 Oct 2026:
 [session opened](https://testnet.explorer.nervos.org/transaction/0x818094035373e3a62d34af39f98fab664f6dc089d3149d57b0a53ea7e3a30c1b)
@@ -559,6 +600,14 @@ no signature, 13,791 cycles; the status then says returned, not active
 
 **Try it in the browser:** [ckb-session-kit.vercel.app/subscribe](https://ckb-session-kit.vercel.app/subscribe):
 2 CKB per 60 blocks; members' notes the server releases only while you are paid up.
+It offers the same return-by choice (the cell then holds 161 CKB of storage, 290
+with the demo token). The page reads the wallet's open subscriptions from the
+chain, so one opened in another browser, or before the site's storage was
+cleared, is found with its deadline and can be cancelled from there; when there
+are several it lets you pick. The account id the notes are bound to is kept
+in the browser (localStorage), since the chain cannot give it, so the notes are
+served only in the browser that subscribed
+([docs/evidence/2026-12-18-live-demo-subscribe-discovery.log](docs/evidence/2026-12-18-live-demo-subscribe-discovery.log)).
 
 **Deploying it.** The server that charges holds the charger key (`CHARGER_KEY` in
 the deployment's environment, on Vercel for the demo). Make it a **key of its

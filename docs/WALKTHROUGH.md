@@ -18,6 +18,17 @@ Every page has the same shape: **one wallet signature to open**, any number of
 payments with **no wallet popup**, **one signature to close**. Between the two
 signatures, the key in the browser can only do what the session lock allows.
 
+Every page that opens a session or a subscription also offers **return by**:
+off (the default), 1 h, 24 h or 7 d. Off, the tour below works as described.
+With a deadline, the opening writes it into the session's lock: after it,
+anyone (a keeper) can send what is left back to your wallet with no signature.
+A deadline needs a rate limit of at least 24 blocks (about 3 to 4 minutes)
+between payments, so the session cell holds 8 CKB more, the session status
+shows a **return by** row, and after each payment the pay button waits and
+counts down ("next payment in 24 blocks (~4 min)") instead of sending a
+payment the lock would refuse. The key cell (fees) still comes back only when
+you close.
+
 ## 1. Pay-per-read — `/read`
 
 [ckb-session-kit.vercel.app/read](https://ckb-session-kit.vercel.app/read)
@@ -32,7 +43,8 @@ signatures, the key in the browser can only do what the session lock allows.
 3. Open the payment in the explorer. Its inputs are the session cell and the key
    cell; nothing from your wallet. The creator's cell grew by exactly 1 CKB. The
    memo `read:<article>` is in the key cell's witness.
-4. Unlock two more. Each one is a payment the key signed alone.
+4. Unlock two more. Each one is a payment the key signed alone. (With a
+   deadline, wait for the countdown before each one.)
 
 What the network enforces here (lock errors 12 and 17, see the README): the key
 cannot send more than 5 CKB per transaction, cannot pay anyone but the creator,
@@ -63,6 +75,12 @@ an article is released only to the key that paid for **that** article.
    minute only to the key that paid for it.
 3. **pause**. The payments stop ("none while paused"). Play again and they
    resume.
+
+   With a return-by deadline, the session's budget grows by 8 CKB and the
+   music no longer runs straight through: the lock allows one payment per 24
+   blocks and a minute plays in less, so each minute plays and then the player
+   waits for the next payment ("the rate limit holds it, next payment in N
+   blocks"). The meter never pays before the countdown allows it.
 4. Close. If a minute is paid but the server has not released it yet, the page
    refuses to close (only this session's key can claim that minute) and offers
    **close anyway, forfeit the unreleased minute** instead.
@@ -94,7 +112,17 @@ and allows exactly one type script on session cells: this session's token.
    log with no wallet popup. (Needs `CHARGER_KEY` in the deployment.)
 3. **cancel subscription**: one signature sweeps everything left back to you; the
    creator is not asked. The notes lock again.
-4. Switch **pay in** to **demo token**, mint 12 tokens from the page, and
+4. With a return-by deadline (the 60-block period is the rate limit), the
+   status shows when anyone may return what is left; after that return the
+   page says the subscription ended at its deadline.
+5. The page reads your open subscriptions from the chain, not only from this
+   browser: clear the site's storage and reload, or connect the same wallet in
+   another browser, and the subscription is still listed ("found on-chain,
+   opened from another browser") with its deadline, and **cancel** works. The
+   notes do not unlock there: they are bound to an account id that only the
+   browser that subscribed keeps. With several open subscriptions, the page
+   lets you pick one.
+6. Switch **pay in** to **demo token**, mint 12 tokens from the page, and
    subscribe again: the price is now 2 tokens a period, and no CKB ever leaves the
    cell (its CKB limit per payment is 0).
 
@@ -125,6 +153,11 @@ lock, xUDT, the creator's anyone-can-pay lock and the key.
 
 ## If something goes wrong
 
+- **The pay button says "next payment in N blocks"** — the session has a
+  rate limit (any return-by deadline sets one); the lock would refuse an
+  earlier payment, so the page waits.
+- **A node does not answer** — the page keeps what it last showed and its next
+  refresh (every 10 s) tries again.
 - **"payment is pending"** — testnet blocks take ~8–10 s. The page retries the
   claim; nothing is lost.
 - **A payment is rejected** — the message names the lock's error code; the codes

@@ -492,7 +492,7 @@ Error codes are from `enum Error` in `main.rs`. Each test name is in
   deadline spend and close as usual, not a return
   ([log](evidence/2026-12-17-live-demo-deadline.log); `npm run e2e:live-wallet`,
   opt-in, see `e2e/live-wallet/playwright.config.ts`).
-  On 18 Dec the same on all five pages that offer a deadline, the session page
+  On 18 Dec the same on the five pages that offered a deadline then, the session page
   and /tokens added: on the session page a payment above max/tx was refused in
   the browser with nothing sent, then 61 CKB paid to the one allowed recipient;
   on /tokens 2 demo tokens paid from a token session
