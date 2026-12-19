@@ -110,7 +110,10 @@ export async function scanBoard(client: ccc.Client, boardLock: ccc.Script, board
   const recent: Placement[] = [];
   for (const rec of records) {
     const v = verdicts.get(rec.txHash)!;
-    const final = rec.blockNumber <= settled;
+    // Final means below the new floor, not `<= settled`: `fromBlock` never goes down but
+    // `settled` does (a lower tip), and a `missed` record below the old floor is never
+    // listed again, so judging it against a lower `settled` would drop it for good (review, 19 Dec).
+    const final = rec.blockNumber < next.fromBlock;
     if (v === MISSED) {
       if (final) next.missed.push(rec);
       continue;

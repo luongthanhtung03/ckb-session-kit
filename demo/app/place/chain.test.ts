@@ -49,6 +49,8 @@ function mockChain() {
     indexerTip: undefined as bigint | undefined,
     blocks: new Map<bigint, ccc.Hex[]>(),
     getTransactionCalls: 0,
+    /** Transactions get_transaction gives no answer about (a lagging RPC host). */
+    unanswered: new Set<string>(),
     add(n: number, pixels: Pixel[]): ccc.Hex {
       const tx = placementTx(n, pixels);
       txs.set(tx.hash(), tx);
@@ -72,6 +74,7 @@ function mockChain() {
     },
     getTransaction: async (hash: ccc.Hex) => {
       chain.getTransactionCalls++;
+      if (chain.unanswered.has(hash)) return undefined;
       const transaction = txs.get(hash);
       return transaction && { status: "committed", transaction };
     },
@@ -168,6 +171,45 @@ describe("scanBoard across a reorg", () => {
     const next = await scanBoard(client, boardLock, board, scan);
     expect(next.fromBlock).toBe(scan.fromBlock);
     expect(next.placements).toEqual(scan.placements);
+  });
+
+  /** A placement at block 88, missed at tip 100 (settled = 88), so it lies below the new fromBlock 89. */
+  async function missedAt88() {
+    const { chain, client } = mockChain();
+    const tx = chain.add(1, [{ x: 9, y: 9, colour: 14 }]);
+    chain.blocks.set(88n, [tx]);
+    chain.tip = 100n;
+    chain.unanswered.add(tx); // get_transaction has no answer yet (the other host lags)
+    const first = await scanBoard(client, boardLock, board, emptyScan());
+    expect(first.fromBlock).toBe(89n);
+    expect(first.missed.map((r) => r.txHash)).toEqual([tx]);
+    chain.tip = 99n; // the next poll asks the other host, a block behind: settled = 87
+    return { chain, client, tx, first };
+  }
+
+  it("confirms a missed placement that answers when the next poll reads a lower tip (review, 19 Dec)", async () => {
+    const { chain, client, tx, first } = await missedAt88();
+    chain.unanswered.delete(tx);
+    const second = await scanBoard(client, boardLock, board, first);
+    expect(second.confirmed.map((p) => p.txHash)).toEqual([tx]);
+    expect(second.missed).toEqual([]);
+    expect(colourAt(second, 9, 9)).toBe(14);
+    // Kept on later polls, at either tip: not shown once and then lost.
+    const third = await scanBoard(client, boardLock, board, second);
+    chain.tip = 101n;
+    const fourth = await scanBoard(client, boardLock, board, third);
+    expect(colourAt(third, 9, 9)).toBe(14);
+    expect(colourAt(fourth, 9, 9)).toBe(14);
+  });
+
+  it("keeps a still-missed placement in missed when the next poll reads a lower tip (review, 19 Dec)", async () => {
+    const { chain, client, tx, first } = await missedAt88();
+    const second = await scanBoard(client, boardLock, board, first);
+    expect(second.fromBlock).toBe(89n);
+    expect(second.missed.map((r) => r.txHash)).toEqual([tx]);
+    chain.unanswered.delete(tx);
+    const third = await scanBoard(client, boardLock, board, second);
+    expect(colourAt(third, 9, 9)).toBe(14);
   });
 
   it("leaves the scan as it was when a poll fails", async () => {

@@ -34,6 +34,9 @@ unchanged since 2.8.0.
   uncaught "Failed to fetch". The page keeps what it last showed and the next poll
   tries again. The session page's "refresh" button now says why it failed in the
   page log.
+- Demo: /place lost a placement for good when get_transaction had no answer for
+  it in a confirmed block and the next poll read a lower tip (a lagging RPC
+  host): it was dropped, or shown once and then dropped, until a reload.
 - `npm run evidence` failed on 2.8.0: it took returns that lost a race for
   missing transactions, and did not know the 14 Oct lock as a legacy one.
 - README and the security evidence described the previous lock binary (size,
