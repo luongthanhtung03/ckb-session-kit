@@ -7,7 +7,7 @@ import { ccc } from "@ckb-ccc/core";
 import { subscriptionLock, TESTNET_LEGACY_DEPLOYMENTS, type Subscription } from "ckb-session-kit";
 import { describe, expect, it, vi } from "vitest";
 import { deployment } from "../deployments";
-import { baseArgs, chooseSubscription, deadlineKey, discoverSubscriptions, DISCOVER_MAX_CELLS, matchSubscription, type FoundSubscription } from "./discover";
+import { baseArgs, chooseSubscription, deadlineKey, discoverSubscriptions, DISCOVER_MAX_CELLS, DISCOVER_MAX_READS, matchSubscription, type FoundSubscription } from "./discover";
 
 const CKB = 100_000_000n;
 const h = (b: string) => ("0x" + b.repeat(32)) as ccc.Hex;
@@ -38,6 +38,8 @@ const withArgs = (d: typeof deployment, args: ccc.HexLike) => ({ codeHash: d.cod
 function indexer(cells: ccc.Cell[]) {
   const client = new ccc.ClientPublicTestnet();
   const asked: ccc.ClientIndexerSearchKeyLike[] = [];
+  /** Cells handed out so far, every search. */
+  const listed = { count: 0 };
   vi.spyOn(client, "findCells").mockImplementation(async function* (key) {
     asked.push(key);
     const want = ccc.Script.from(key.script);
@@ -45,10 +47,13 @@ function indexer(cells: ccc.Cell[]) {
     expect(key.scriptSearchMode).toBe("prefix");
     for (const c of cells) {
       const l = c.cellOutput.lock;
-      if (l.codeHash === want.codeHash && l.hashType === want.hashType && l.args.startsWith(want.args)) yield c;
+      if (l.codeHash === want.codeHash && l.hashType === want.hashType && l.args.startsWith(want.args)) {
+        listed.count++;
+        yield c;
+      }
     }
   });
-  return { client, asked };
+  return { client, asked, listed };
 }
 
 describe("matchSubscription", () => {
@@ -124,10 +129,28 @@ describe("discoverSubscriptions", () => {
     expect(await discoverSubscriptions(client, terms, [deployment])).toEqual([]);
   });
 
-  it(`reads at most ${DISCOVER_MAX_CELLS} cells per deployment`, async () => {
+  it(`counts at most ${DISCOVER_MAX_CELLS} cells of the subscription per deployment`, async () => {
     const lock = subscriptionLock(deployment, terms);
     const { client } = indexer(Array.from({ length: DISCOVER_MAX_CELLS + 10 }, () => cellUnder(lock)));
     expect(await discoverSubscriptions(client, terms, [deployment])).toEqual([{ deployment, cells: DISCOVER_MAX_CELLS }]);
+  });
+
+  it("finds the real subscription behind planted cells that do not match (review, 19 Dec)", async () => {
+    // Anyone can plant cells under the base args plus junk; the indexer lists them first.
+    const junk = withArgs(deployment, baseArgs(deployment, terms) + "deadbeef");
+    const { client } = indexer([
+      ...Array.from({ length: DISCOVER_MAX_CELLS + 10 }, () => cellUnder(junk)),
+      cellUnder(subscriptionLock(deployment, { ...terms, deadline: DEADLINE })),
+    ]);
+    expect(await discoverSubscriptions(client, terms, [deployment])).toEqual([{ deployment, deadline: DEADLINE, cells: 1 }]);
+  });
+
+  it(`still stops after ${DISCOVER_MAX_READS} cells listed per deployment, matching or not`, async () => {
+    const junk = withArgs(deployment, baseArgs(deployment, terms) + "deadbeef");
+    const cells = [...Array.from({ length: DISCOVER_MAX_READS }, () => cellUnder(junk)), cellUnder(subscriptionLock(deployment, terms))];
+    const { client, listed } = indexer(cells);
+    expect(await discoverSubscriptions(client, terms, [deployment])).toEqual([]);
+    expect(listed.count).toBeLessThanOrEqual(DISCOVER_MAX_READS + 1);
   });
 
   it("passes on an unreachable indexer", async () => {

@@ -30,12 +30,29 @@ export interface FoundSubscription {
   deployment: SessionLockDeployment;
   /** The deadline its args carry (raw since), if any. */
   deadline?: bigint;
-  /** Live cells with this deadline, every deployment (at most `DISCOVER_MAX_CELLS` read per deployment). */
+  /** Live cells with this deadline, every deployment (at most `DISCOVER_MAX_CELLS` counted per deployment). */
   cells: number;
 }
 
-/** Cells read per deployment at most: a wallet has a handful; anything past this is planted. */
+/**
+ * Cells of this wallet's subscriptions counted per deployment at most: a wallet
+ * has a handful; anything past this is planted.
+ */
 export const DISCOVER_MAX_CELLS = 64;
+/**
+ * Cells listed per deployment at most, matching or not: the bound on reads.
+ *
+ * The prefix search also lists cells under the base args plus anything else,
+ * which anyone can create (the subscriber's lock hash is public). Counted
+ * toward `DISCOVER_MAX_CELLS`, 64 of them listed first hid the real
+ * subscription in a browser that does not keep it (review, 19 Dec). Only
+ * matching cells count toward that cap now, and this larger bound keeps the
+ * reads finite. The trade-off: more than this many planted cells, each tying
+ * up at least 61 CKB of its planter's, still hide a subscription from
+ * discovery; the browser that opened it still follows it by what it kept.
+ * The same 8x ratio as the library's `RAW_READS` (subscription.ts).
+ */
+export const DISCOVER_MAX_READS = 8 * DISCOVER_MAX_CELLS;
 
 /**
  * Whether new cells with a deadline could be spent under `deployment`: the same
@@ -76,6 +93,12 @@ export function matchSubscription(
  * The open subscriptions with these `terms` (the wallet's, without a
  * deadline), current deployment first. Within one deployment, in the order the
  * indexer lists their first cell. Throws what the client throws (chain unreachable).
+ *
+ * A cell someone else planted under these exact args (or the base args and any
+ * well-formed deadline) is listed as an open subscription, and the page offers
+ * to cancel it instead of subscribing. That is griefing only, and accepted: a
+ * cancel sweeps the planted capacity to the subscriber. The same goes for
+ * `DISCOVER_MAX_CELLS` planted matching cells listed before a real one.
  */
 export async function discoverSubscriptions(
   client: ccc.Client,
@@ -85,15 +108,17 @@ export async function discoverSubscriptions(
   const found = new Map<string, FoundSubscription>();
   for (const deployment of deployments) {
     let read = 0;
+    let matched = 0;
     for await (const cell of client.findCells({
       script: { codeHash: deployment.codeHash, hashType: deployment.hashType, args: baseArgs(deployment, terms) },
       scriptType: "lock",
       scriptSearchMode: "prefix",
       withData: false,
     })) {
-      if (++read > DISCOVER_MAX_CELLS) break;
+      if (++read > DISCOVER_MAX_READS) break;
       const match = matchSubscription(cell.cellOutput.lock, deployment, terms);
       if (!match) continue;
+      if (++matched > DISCOVER_MAX_CELLS) break;
       const key = deadlineKey(match.deadline);
       const seen = found.get(key);
       if (seen) seen.cells++;

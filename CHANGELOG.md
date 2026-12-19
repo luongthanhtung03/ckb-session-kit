@@ -45,6 +45,10 @@ unchanged since 2.8.0.
   The reads are now kept with the subscription they are about, and a cancel
   that finds nothing keeps the account id (also when clicked before the indexer
   lists a fresh opening).
+- Demo: /subscribe discovery counted every cell its prefix search listed
+  toward its 64-cell cap, so 64 planted cells under the subscription's args
+  plus junk could hide a real subscription from a browser that does not keep
+  it. Only matching cells count now; at most 512 cells are read per deployment.
 - `npm run evidence` failed on 2.8.0: it took returns that lost a race for
   missing transactions, and did not know the 14 Oct lock as a legacy one.
 - README and the security evidence described the previous lock binary (size,
