@@ -1,7 +1,7 @@
 "use client";
 
 import { ccc, useCcc, useSigner } from "@ckb-ccc/connector-react";
-import { cancelSubscription, DEADLINE_MIN_INTERVAL, openSubscription, type SessionLockDeployment, type Subscription } from "ckb-session-kit";
+import { cancelSubscription, DEADLINE_MIN_INTERVAL, openSubscription, type Subscription } from "ckb-session-kit";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DEADLINE_CELL_EXTRA, parseDeadline, returnByMs, showDeadline, subscribeWith, subscriptionReturnByProblem, type ReturnBy } from "../deadline";
 import { deployment, subscriptionCells } from "../deployments";
@@ -10,6 +10,7 @@ import { Prompt, Terminal } from "../Terminal";
 import { demoToken, mintDemoToken } from "../tokens/token";
 import { BUDGET, CHARGER, PAY_TO, PERIOD_BLOCKS, PRICE, TOKEN_PRICE, TOKEN_UNITS } from "./config";
 import { chooseSubscription, deadlineKey, discoverSubscriptions, type FoundSubscription } from "./discover";
+import { afterCancel, nothingShown, renewalDue, shownFor, withRead, type Note, type Shown, type Status } from "./shown";
 import { termsFor, type Asset } from "./terms";
 
 /**
@@ -43,19 +44,6 @@ function saveKept(lockHash: string, asset: Asset, kept: Kept | undefined): void 
   }
 }
 
-type Status = {
-  paidThroughBlock?: string;
-  tip: string;
-  active: boolean;
-  balance: string;
-  tokenBalance?: string;
-  chargesLeft: string;
-  nextChargeIn?: string;
-  /** A deadline return sent what was left back to the subscriber: access ended. */
-  returned?: boolean;
-};
-type Note = { title: string; body: string };
-
 export default function Subscribe() {
   const { open, disconnect, client } = useCcc();
   const signer = useSigner();
@@ -83,21 +71,18 @@ export default function Subscribe() {
     () => (terms && chosen !== undefined && chosen !== "none" ? { ...terms, deadline: BigInt(chosen) } : terms),
     [terms, chosen],
   );
+  /** The subscription followed, as a `deadlineKey` ("none" for no deadline): what the reads below are about. */
+  const subKey = sub && deadlineKey(sub.deadline);
   const [returnBy, setReturnBy] = useState<ReturnBy>("off");
   const [now, setNow] = useState(new Date());
-  /** What is still under this wallet's subscription lock (shannons, or token units), whatever this browser remembers. */
-  const [onchain, setOnchain] = useState<bigint>();
-  /** Whether any cell is left under the lock: a token subscription that ran dry still holds its CKB. */
-  const [hasCells, setHasCells] = useState(false);
   /**
-   * The deployment the last refresh found this subscription's cells under: the
-   * current one, or a legacy one for a subscription opened before the 8 Dec
-   * redeploy. A cancel sweeps under it.
+   * What the last refresh read (cells, deployment, the server's status and notes),
+   * with the subscription it is about. Only the reads about the one followed now
+   * are used, so after a switch nothing of the previous one is shown, cancelled
+   * under or charged on (review, 19 Dec).
    */
-  const [cellsUnder, setCellsUnder] = useState<SessionLockDeployment>();
-  const [status, setStatus] = useState<Status>();
-  const [notes, setNotes] = useState<Note[]>();
-  const [refused, setRefused] = useState<string>();
+  const [shown, setShown] = useState<Shown>(nothingShown());
+  const { onchain, hasCells, cellsUnder, status, notes, refused } = shownFor(shown, subKey);
   const [busy, setBusy] = useState(false);
   const [log, setLog] = useState<LogEntry[]>([]);
   const charging = useRef(false);
@@ -116,12 +101,7 @@ export default function Subscribe() {
 
   useEffect(() => {
     // Another wallet or asset, or none: nothing of the last one's stays on screen.
-    setStatus(undefined);
-    setNotes(undefined);
-    setRefused(undefined);
-    setOnchain(undefined);
-    setHasCells(false);
-    setCellsUnder(undefined);
+    setShown(nothingShown());
     setFound(undefined);
     setPicked(undefined);
     if (!signer) {
@@ -174,18 +154,17 @@ export default function Subscribe() {
     if (!sub) return;
     const at = view.current;
     const stale = () => at !== view.current;
+    const about = deadlineKey(sub.deadline);
+    const put = (patch: Partial<Omit<Shown, "about">>) => setShown((s) => withRead(s, about, patch));
     // Under every deployment, current first: one opened before a redeploy stays under the old lock.
     const found = await subscriptionCells(client, sub).catch(() => undefined);
     if (stale()) return;
     if (found) {
       const cells = found.found;
-      setOnchain(asset === "token" ? cells.tokenBalance : cells.balance);
-      setHasCells(cells.cells.length > 0);
-      setCellsUnder(found.deployment);
+      put({ onchain: asset === "token" ? cells.tokenBalance : cells.balance, hasCells: cells.cells.length > 0, cellsUnder: found.deployment });
     }
     if (!kept) {
-      setStatus(undefined);
-      setNotes(undefined);
+      put({ status: undefined, notes: undefined });
       return;
     }
     const res = await fetch("/api/subscription", {
@@ -195,15 +174,8 @@ export default function Subscribe() {
     if (!res || stale()) return;
     const data = (await res.json().catch(() => ({}))) as { status?: Status; notes?: Note[]; error?: string };
     if (stale()) return;
-    if (res.ok && data.status) {
-      setStatus(data.status);
-      setNotes(data.notes);
-      setRefused(undefined);
-    } else if (res.status === 402 || res.status === 409) {
-      setStatus(undefined);
-      setNotes(undefined);
-      setRefused(data.error);
-    }
+    if (res.ok && data.status) put({ status: data.status, notes: data.notes, refused: undefined });
+    else if (res.status === 402 || res.status === 409) put({ status: undefined, notes: undefined, refused: data.error });
   }, [client, sub, kept, asset]);
 
   useEffect(() => {
@@ -220,8 +192,10 @@ export default function Subscribe() {
 
   // A renewal is due: the period is over and the cell is a period old. A real
   // creator charges on a schedule; here the page asks the creator's server to.
+  // `status` is about `sub` only (shownFor): a status read about the subscription
+  // followed before a switch never charges the new one (review, 19 Dec).
   useEffect(() => {
-    if (!sub || !status || busy || status.active || status.returned || status.nextChargeIn !== "0" || status.chargesLeft === "0") return;
+    if (!sub || busy || !renewalDue(status)) return;
     if (charging.current) return;
     charging.current = true;
     (async () => {
@@ -283,12 +257,7 @@ export default function Subscribe() {
   /** Nothing of this wallet's stays on screen once it is disconnected. */
   function disconnectWallet() {
     view.current++;
-    setStatus(undefined);
-    setNotes(undefined);
-    setRefused(undefined);
-    setOnchain(undefined);
-    setHasCells(false);
-    setCellsUnder(undefined);
+    setShown(nothingShown());
     disconnect();
   }
 
@@ -300,9 +269,7 @@ export default function Subscribe() {
     if (!lockHash) return;
     saveKept(lockHash, asset, undefined);
     setKept(undefined);
-    setRefused(undefined);
-    setStatus(undefined);
-    setNotes(undefined);
+    setShown((s) => withRead(s, subKey, { refused: undefined, status: undefined, notes: undefined }));
     push({
       level: "info",
       text: returned ? "the subscription ended at its deadline; you can subscribe again" : "forgot the opening that never landed; nothing was paid",
@@ -314,26 +281,28 @@ export default function Subscribe() {
     setBusy(true);
     try {
       push({ level: "info", text: "waiting for your wallet to sweep the subscription back…" });
-      // Under the deployment holding the cells (looked up now if no refresh has answered yet).
+      // Under the deployment holding this subscription's cells (looked up now if no
+      // refresh about it has answered yet: `cellsUnder` is never another one's).
       const under = cellsUnder ?? (await subscriptionCells(client, sub)).deployment;
       const r = await cancelSubscription(signer, under, sub);
-      if (r.nothingFound) push({ level: "info", text: "nothing left under the subscription" });
+      // A cancel that found nothing changes nothing: the kept account id stays (a fresh
+      // opening the indexer has not listed yet), and the page reads the chain again.
+      const { forgetKept, dropListed } = afterCancel(r, !!kept);
+      if (r.nothingFound) push({ level: "info", text: "nothing left under the subscription (yet): nothing was sent" });
       else {
         const back = asset === "token" ? `${amt(r.refundedTokens ?? 0n)} and ${ckb(r.refunded)}` : ckb(r.refunded);
         push({ level: "ok", text: `cancelled · ${back} back to your wallet`, hash: r.txHash });
       }
       // What this browser kept goes only if it was about this subscription; the chain's list drops it at once.
-      if (kept) {
+      if (forgetKept) {
         saveKept(lockHash, asset, undefined);
         setKept(undefined);
       }
-      setFound((f) => f?.filter((x) => deadlineKey(x.deadline) !== chosen));
-      setPicked(undefined);
-      setStatus(undefined);
-      setNotes(undefined);
-      setOnchain(undefined);
-      setHasCells(false);
-      setCellsUnder(undefined);
+      if (dropListed) {
+        setFound((f) => f?.filter((x) => deadlineKey(x.deadline) !== chosen));
+        setPicked(undefined);
+        setShown(nothingShown());
+      } else refresh();
     } catch (e) {
       push(describeFailure(e));
     } finally {

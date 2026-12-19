@@ -37,6 +37,14 @@ unchanged since 2.8.0.
 - Demo: /place lost a placement for good when get_transaction had no answer for
   it in a confirmed block and the next poll read a lower tip (a lagging RPC
   host): it was dropped, or shown once and then dropped, until a reload.
+- Demo: right after /subscribe followed another subscription (a pick, or the
+  chain's list changing), the page still held the previous one's reads until
+  the refresh answered. A cancel in that window swept under the previous one's
+  deployment, found nothing and deleted the account id kept in this browser,
+  and the previous one's status could ask the creator to charge the new one.
+  The reads are now kept with the subscription they are about, and a cancel
+  that finds nothing keeps the account id (also when clicked before the indexer
+  lists a fresh opening).
 - `npm run evidence` failed on 2.8.0: it took returns that lost a race for
   missing transactions, and did not know the 14 Oct lock as a legacy one.
 - README and the security evidence described the previous lock binary (size,
