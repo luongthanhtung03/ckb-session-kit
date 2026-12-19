@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addBorn, bornBlock, bornMissing, describeWait, spendWait, type BornBlocks } from "./interval";
+import { addBorn, bornBlock, bornMissing, describeWait, meterHeld, meterWait, spendWait, type BornBlocks } from "./interval";
 
 describe("spendWait: the rate limit's countdown", () => {
   it("a cell confirmed in the tip block waits the whole interval", () => {
@@ -78,5 +78,26 @@ describe("describeWait", () => {
     expect(describeWait(24n)).toBe("next payment in 24 blocks (~4 min)");
     expect(describeWait(1n)).toBe("next payment in 1 block (~1 min)");
     expect(describeWait(7n)).toBe("next payment in 7 blocks (~2 min)");
+  });
+});
+
+describe("meterWait: the countdown for /listen's meter, which pays with no button", () => {
+  it("with a rate limit, a wait it cannot tell yet holds the meter, as checking", () => {
+    expect(meterWait(24n, { kind: "unknown" })).toEqual({ kind: "checking" });
+    expect(meterHeld(meterWait(24n, spendWait(24n, undefined, [1000n])))).toBe(true); // tip unknown
+    expect(meterHeld(meterWait(24n, spendWait(24n, 1000n, [])))).toBe(true); // no cells yet
+  });
+
+  it("with a rate limit, it pays only once the countdown is over", () => {
+    expect(meterHeld(meterWait(24n, spendWait(24n, 1023n, [1000n])))).toBe(true);
+    expect(meterHeld(meterWait(24n, spendWait(24n, 1000n, [990n, undefined])))).toBe(true);
+    expect(meterHeld(meterWait(24n, spendWait(24n, 1024n, [1000n])))).toBe(false);
+  });
+
+  it("without a rate limit, nothing changes: it pays as before", () => {
+    for (const m of [undefined, 0n]) {
+      expect(meterWait(m, { kind: "unknown" })).toEqual({ kind: "unknown" });
+      expect(meterHeld(meterWait(m, spendWait(0n, 1000n, [1000n])))).toBe(false);
+    }
   });
 });

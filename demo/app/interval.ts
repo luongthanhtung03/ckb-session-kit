@@ -70,3 +70,17 @@ export function describeWait(blocks: bigint): string {
   const minutes = Math.ceil((Number(blocks) * BLOCK_SECONDS) / 60);
   return `next payment in ${blocks} block${blocks === 1n ? "" : "s"} (~${minutes} min)`;
 }
+
+/**
+ * The countdown as a meter that pays on its own (/listen) reads it. Nobody
+ * presses a button there, so with a rate limit (`minInterval > 0`) a wait that
+ * cannot be told yet (no cells or tip known) is "checking", not "unknown": the
+ * meter never sends a payment the lock might refuse, which would stop playback.
+ * Without a rate limit it is the countdown unchanged.
+ */
+export function meterWait(minInterval: bigint | undefined, wait: SpendWait): SpendWait {
+  return (minInterval ?? 0n) > 0n && wait.kind === "unknown" ? { kind: "checking" } : wait;
+}
+
+/** True while the meter must not pay: only "ready" or "unknown" (no rate limit) let it. */
+export const meterHeld = (wait: SpendWait) => wait.kind === "wait" || wait.kind === "checking";

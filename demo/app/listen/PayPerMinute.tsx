@@ -35,13 +35,12 @@ import {
   paymentState,
   ReturnByPicker,
   short,
-  spendHeld,
   SpendWaitHint,
   useSpendWait,
   type LogEntry,
 } from "../shared";
 import { DEADLINE_CELL_EXTRA, returnByMs, type ReturnBy } from "../deadline";
-import { describeWait, type SpendWait } from "../interval";
+import { describeWait, meterHeld, meterWait, type SpendWait } from "../interval";
 import { Prompt, Terminal, useTip } from "../Terminal";
 import {
   budgetFor,
@@ -237,6 +236,8 @@ export default function PayPerMinute() {
       const state = await paymentState(client, pending, since);
       if (state === "waiting" || done) return;
       done = true;
+      // The new cells first, so the rate limit's countdown starts from them, not the spent ones.
+      if (state === "committed") await inBackground(refresh);
       setPending((p) => (p === pending ? undefined : p));
       if (state === "committed") {
         push({ level: "info", text: `confirmed ${short(pending)}` });
@@ -297,9 +298,13 @@ export default function PayPerMinute() {
   }, [session, paid, pending, retry, stop, client]);
 
   const chain = useTip(client);
-  const wait = useSpendWait(client, session?.onchain?.minInterval, cells?.sessionCells, chain);
-  /** A session with a return-by deadline pays at most once per DEADLINE_MIN_INTERVAL blocks: the meter waits it out. */
-  const held = spendHeld(wait);
+  // A session with a return-by deadline pays at most once per DEADLINE_MIN_INTERVAL
+  // blocks: the meter waits out the countdown (see meterWait).
+  const wait = meterWait(
+    session?.onchain?.minInterval,
+    useSpendWait(client, session?.onchain?.minInterval, cells?.sessionCells, chain),
+  );
+  const held = meterHeld(wait);
 
   // The meter: while the player wants a minute it does not have, pay for it;
   // PAY_AHEAD seconds before a minute ends, pay for the next one. While the rate
