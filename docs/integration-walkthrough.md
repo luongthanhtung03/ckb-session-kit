@@ -25,7 +25,7 @@ written against ckb-session-kit 2.2.0. The snippets here use the 2.3.0 API
 (every 2.2.0 export keeps its signature; 2.3.0 adds reason codes to the
 errors, used in [step 6](#6-tell-refusals-apart-by-reason-code)). They are
 shortened from the PR, and `test/docs.test.ts` type-checks them against the
-current exports (2.5.0: no signature they use has changed since 2.3.0). App-specific
+current exports (2.8.0: no signature they use has changed since 2.3.0). App-specific
 names (`PLEDGE_CELL_OVERHEAD`, `CONTRACTS`, `toast`, the page's transaction
 builder) are CrowdCell's own.
 
@@ -555,7 +555,12 @@ app's copy should not make it sound like more protection than it is:
   lock, outside `maxPerTx` and the session lock: a leaked key can spend it
   outright.
 - **The expiry is checked only in the browser.** The lock has no expiry; on
-  chain the key works until Close.
+  chain the key works until Close. Since 2.7.0 a session can carry an on-chain
+  deadline instead (`openSession`'s `deadline`): after it anyone, a keeper
+  included, may return the session's cells to the owner with no signature. It
+  needs `minInterval` of at least 24 blocks (`DEADLINE_MIN_INTERVAL`, about 3
+  to 4 minutes between spends of the session), which PR #14's session
+  (`minInterval` 0) does not have.
 - **The key is stored unencrypted** in this origin's IndexedDB. Anything that
   can run script on the dApp's pages can read it: an XSS bug, a compromised
   dependency, an extension with access to the site. The session's risk is the

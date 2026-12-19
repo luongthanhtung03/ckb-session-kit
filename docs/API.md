@@ -1041,6 +1041,11 @@ tops it up with `price × pixels` and lists the pixels in its memo:
 The board is rebuilt from the chain with no database: find the transactions on
 the board's lock, keep those `checkPlacement` accepts, `applyPlacements`. These
 functions do no network I/O; the demo's `demo/app/place/chain.ts` does the reading.
+A reader should allow for reorganisations: the demo's keeps blocks at least 12
+below the lower of the node's and the indexer's tip as confirmed and lists the
+blocks above again on every poll, so a placement from an orphaned block leaves
+the board and one included again at another height is ordered by its new
+position. `applyPlacements` orders whatever it is given.
 
 Memo format, version 1: the bytes `"px1"` (`0x70 0x78 0x31`), then one
 `x u8 | y u8 | colour u8` triple per pixel, 1 to `maxPixels` of them. One bad
