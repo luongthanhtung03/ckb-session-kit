@@ -4,6 +4,7 @@ import { ccc, useCcc, useSigner } from "@ckb-ccc/connector-react";
 import {
   closeSession,
   createSession,
+  DEADLINE_MIN_INTERVAL,
   findSessionCells,
   indexedDbStore,
   isActive,
@@ -19,6 +20,7 @@ import { deployment, sessionDeployment } from "../deployments";
 import {
   ckb,
   claimWithRetry,
+  DeadlineRow,
   describeClose,
   describeFailure,
   explorerAddr,
@@ -31,11 +33,26 @@ import {
   neverSent,
   openKept,
   paymentState,
+  ReturnByPicker,
   short,
+  spendHeld,
+  SpendWaitHint,
+  useSpendWait,
   type LogEntry,
 } from "../shared";
-import { Prompt, Terminal } from "../Terminal";
-import { CREATOR, memoLabel, PAY_AHEAD, PRICE_PER_MINUTE, TRACK_MINUTES } from "./config";
+import { DEADLINE_CELL_EXTRA, returnByMs, type ReturnBy } from "../deadline";
+import { describeWait, type SpendWait } from "../interval";
+import { Prompt, Terminal, useTip } from "../Terminal";
+import {
+  budgetFor,
+  cellReserve,
+  CREATOR,
+  listenTerms,
+  memoLabel,
+  PAY_AHEAD,
+  PRICE_PER_MINUTE,
+  TRACK_MINUTES,
+} from "./config";
 import { Player, type PlayerStatus } from "./synth";
 import { TRACKS, type Segment } from "./tracks";
 
@@ -43,11 +60,6 @@ import { TRACKS, type Segment } from "./tracks";
 const store = indexedDbStore(undefined, "listen");
 
 const CKB = 100_000_000n;
-const MAX_PER_TX = 1n * CKB;
-/** A session cell with a recipient occupies this much; it is not spendable. */
-const CELL_RESERVE = 153n * CKB;
-/** One full track: the change after the last minute is exactly the reserve. */
-const BUDGET = CELL_RESERVE + BigInt(TRACK_MINUTES) * PRICE_PER_MINUTE;
 
 const PAID_KEY = "ckb-session-kit:listen:paid";
 /**
@@ -96,6 +108,7 @@ export default function PayPerMinute() {
   const [paid, setPaid] = useState<Paid>({});
   const [pending, setPending] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [returnBy, setReturnBy] = useState<ReturnBy>("off");
   const [log, setLog] = useState<LogEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [now, setNow] = useState(new Date());
@@ -283,11 +296,17 @@ export default function PayPerMinute() {
     }
   }, [session, paid, pending, retry, stop, client]);
 
+  const chain = useTip(client);
+  const wait = useSpendWait(client, session?.onchain?.minInterval, cells?.sessionCells, chain);
+  /** A session with a return-by deadline pays at most once per DEADLINE_MIN_INTERVAL blocks: the meter waits it out. */
+  const held = spendHeld(wait);
+
   // The meter: while the player wants a minute it does not have, pay for it;
-  // PAY_AHEAD seconds before a minute ends, pay for the next one.
+  // PAY_AHEAD seconds before a minute ends, pay for the next one. While the rate
+  // limit holds (a session with a deadline), nothing is sent: playback waits.
   useEffect(() => {
     if (!status || (status.state !== "playing" && status.state !== "waiting")) return;
-    if (!session?.onchain || pending || paying.current || halt || !player.current) return;
+    if (!session?.onchain || pending || paying.current || halt || held || !player.current) return;
     const track = player.current.track;
     const owned = (m: number) => {
       const e = paid[slot(track, m)];
@@ -355,10 +374,12 @@ export default function PayPerMinute() {
         paying.current = false;
       }
     })();
-  }, [status, session, pending, paid, halt, client, stop]);
+  }, [status, session, pending, paid, halt, held, client, stop]);
 
   const active = session?.onchain && isActive(session, now);
-  const spendable = cells ? (cells.balance > CELL_RESERVE ? cells.balance - CELL_RESERVE : 0n) : undefined;
+  // A deadline in the args makes the session cell 8 bytes (8 CKB) bigger.
+  const reserve = cellReserve(session?.onchain?.deadline !== undefined);
+  const spendable = cells ? (cells.balance > reserve ? cells.balance - reserve : 0n) : undefined;
   const isOwner = Boolean(
     session?.onchain && ownerLockHash && ccc.Script.from(session.onchain.ownerLock).hash() === ownerLockHash,
   );
@@ -389,14 +410,13 @@ export default function PayPerMinute() {
     if (!signer) return;
     setBusy(true);
     try {
-      const draft = createSession({
-        expiresAt: new Date(Date.now() + 60 * 60_000),
-        scope: { maxPerTx: MAX_PER_TX, recipients: [CREATOR] },
-      });
+      // A return-by deadline needs a rate limit of at least DEADLINE_MIN_INTERVAL blocks (openSession).
+      const { expiresAt, scope, ...terms } = listenTerms(returnBy, Date.now());
+      const draft = createSession({ expiresAt, scope });
       push({ level: "info", text: "waiting for your wallet to sign the funding transaction…" });
       // Saved before the funds are sent: a key that exists nowhere would lose them.
       const opened = await openKept(client, store, draft, (beforeSend) =>
-        openSession(signer, draft, deployment, { budget: BUDGET, beforeSend }),
+        openSession(signer, draft, deployment, { ...terms, beforeSend }),
       );
       setSession(opened.session);
       setPending(opened.txHash);
@@ -448,6 +468,8 @@ export default function PayPerMinute() {
     }
   }
 
+  const withDeadline = returnByMs(returnBy) !== undefined;
+  const budget = budgetFor(withDeadline);
   const minute = status?.minute ?? 0;
   const offset = status?.offset ?? 0;
   const nextOwned = (() => {
@@ -458,7 +480,7 @@ export default function PayPerMinute() {
   return (
     <main className="wrap">
       <Nav here="listen" />
-      <Terminal client={client} title="ckb-session-kit — pay-per-minute">
+      <Terminal client={client} title="ckb-session-kit — pay-per-minute" chain={chain}>
         <h1>
           <span className="dim">[</span> pay-per-minute <span className="dim">]</span>{" "}
           <span className="dim">:: 0.5 CKB a minute while it plays :: testnet</span>
@@ -511,15 +533,27 @@ export default function PayPerMinute() {
           <section className="block">
             <h2>open listening session</h2>
             <Prompt path="~">
-              session open --budget {ccc.fixedPointToString(BUDGET)}CKB --max 1CKB --allow {short(CREATOR)} --expires
+              session open --budget {ccc.fixedPointToString(budget)}CKB --max 1CKB --allow {short(CREATOR)} --expires
               60m
+              {withDeadline && ` --interval ${DEADLINE_MIN_INTERVAL} --return-by ${returnBy}`}
             </Prompt>
             <p className="hint">
-              # {ccc.fixedPointToString(BUDGET)} CKB into the session (153 stay as the cell&apos;s own storage,{" "}
-              {ccc.fixedPointToString(BUDGET - CELL_RESERVE)} pay for {TRACK_MINUTES} minutes) plus a ~62–64 CKB key
-              cell for fees (sized to your wallet&apos;s lock). Everything unspent comes back when you close. Needs ~
-              {ccc.fixedPointToString(BUDGET + 65n * CKB)} testnet CKB: <a href="https://faucet.nervos.org/">faucet</a>.
+              # {ccc.fixedPointToString(budget)} CKB into the session ({ccc.fixedPointToString(cellReserve(withDeadline))}{" "}
+              stay as the cell&apos;s own storage, {ccc.fixedPointToString(budget - cellReserve(withDeadline))} pay for{" "}
+              {TRACK_MINUTES} minutes) plus a ~62–64 CKB key cell for fees (sized to your wallet&apos;s lock). Everything
+              unspent comes back when you close. Needs ~{ccc.fixedPointToString(budget + 65n * CKB)} testnet CKB:{" "}
+              <a href="https://faucet.nervos.org/">faucet</a>.
             </p>
+            <ReturnByPicker value={returnBy} onChange={setReturnBy} disabled={busy} />
+            {withDeadline && (
+              <p className="hint">
+                # with a deadline the session cell holds {ckb(DEADLINE_CELL_EXTRA)} more (the budget grows to match),
+                and the lock needs {DEADLINE_MIN_INTERVAL.toString()} blocks (~3–4 min) between payments. A minute
+                plays in one, so the music no longer runs straight through: each minute plays, then playback waits
+                for the next payment, and the 60-minute session covers about 15 of the {TRACK_MINUTES} minutes. For
+                uninterrupted listening, leave it off. The key cell (fees) still comes back only when you close.
+              </p>
+            )}
             <button disabled={!signer || busy} onClick={openListening}>
               {!signer ? "connect a wallet first" : busy ? "waiting for wallet…" : "open session (1 signature) ⏎"}
             </button>
@@ -545,11 +579,13 @@ export default function PayPerMinute() {
                   · {spendable === undefined ? "…" : (spendable / PRICE_PER_MINUTE).toString()} minutes left
                 </span>
               </dd>
+              <DeadlineRow deadline={session.onchain.deadline} now={now} />
               <dt>fees</dt>
               <dd>
                 {cells ? ckb(cells.feeBalance) : "…"} <span className="dim">in the key cell</span>
               </dd>
             </dl>
+            {!pending && <SpendWaitHint wait={wait} />}
           </section>
         )}
 
@@ -564,7 +600,7 @@ export default function PayPerMinute() {
               {titleOf(current)} <span className="dim">· minute {minute + 1}/{TRACK_MINUTES} · {clock(offset)} / 1:00</span>
             </dd>
             <dt>status</dt>
-            <dd>{describeStatus(status, halt, Boolean(session?.onchain), Boolean(pending))}</dd>
+            <dd>{describeStatus(status, halt, Boolean(session?.onchain), Boolean(pending), wait)}</dd>
             <dt>chord</dt>
             <dd>{status?.chord ?? <span className="dim">—</span>}</dd>
           </dl>
@@ -600,7 +636,7 @@ export default function PayPerMinute() {
           </div>
           <dl>
             <dt>next payment</dt>
-            <dd>{nextPayment(status, nextOwned, Boolean(session?.onchain), Boolean(pending))}</dd>
+            <dd>{nextPayment(status, nextOwned, Boolean(session?.onchain), Boolean(pending), wait)}</dd>
             <dt>released</dt>
             <dd>
               {mine.filter((e) => e.segment).length} of {mine.length}{" "}
@@ -667,7 +703,13 @@ function clock(seconds: number): string {
   return `${Math.floor(s / 60)}:${(s % 60).toString().padStart(2, "0")}`;
 }
 
-function describeStatus(status: PlayerStatus | undefined, halt: string | undefined, open: boolean, pending: boolean) {
+function describeStatus(
+  status: PlayerStatus | undefined,
+  halt: string | undefined,
+  open: boolean,
+  pending: boolean,
+  wait: SpendWait,
+) {
   if (halt) return <span className="bad">■ paused · {halt}</span>;
   switch (status?.state) {
     case "playing":
@@ -675,7 +717,14 @@ function describeStatus(status: PlayerStatus | undefined, halt: string | undefin
     case "waiting":
       return open ? (
         <span className="warn">
-          … waiting for minute {status.minute + 1}: {pending ? "waiting for the chain (~10 s a block)" : "paying, then the server checks it"}{" "}
+          … waiting for minute {status.minute + 1}:{" "}
+          {pending
+            ? "waiting for the chain (~10 s a block)"
+            : wait.kind === "wait"
+              ? `the rate limit holds it, ${describeWait(wait.blocks)}`
+              : wait.kind === "checking"
+                ? "checking the rate limit"
+                : "paying, then the server checks it"}{" "}
           <span className="cursor" />
         </span>
       ) : (
@@ -690,16 +739,18 @@ function describeStatus(status: PlayerStatus | undefined, halt: string | undefin
   }
 }
 
-function nextPayment(status: PlayerStatus | undefined, nextOwned: boolean, open: boolean, pending: boolean) {
+function nextPayment(status: PlayerStatus | undefined, nextOwned: boolean, open: boolean, pending: boolean, wait: SpendWait) {
   if (!open) return <span className="dim">none · no session</span>;
   if (!status || status.state === "paused" || status.state === "ended") return <span className="dim">none while paused</span>;
-  if (status.state === "waiting") return <span className="warn">now · minute {status.minute + 1}</span>;
+  const limit = !pending && wait.kind === "wait" ? ` · rate limit: ${describeWait(wait.blocks)}` : "";
+  if (status.state === "waiting") return <span className="warn">now · minute {status.minute + 1}{limit}</span>;
   if (status.minute + 1 >= TRACK_MINUTES) return <span className="dim">none · last minute of the track</span>;
   if (nextOwned) return <span className="ok">minute {status.minute + 2} paid{pending ? ", confirming" : ""}</span>;
-  const wait = Math.max(0, Math.ceil(60 - PAY_AHEAD - status.offset));
+  const secs = Math.max(0, Math.ceil(60 - PAY_AHEAD - status.offset));
   return (
     <span className="warn">
-      {wait ? `in ${wait}s` : "now"} · {ckb(PRICE_PER_MINUTE)} for minute {status.minute + 2}
+      {secs ? `in ${secs}s` : "now"} · {ckb(PRICE_PER_MINUTE)} for minute {status.minute + 2}
+      {limit}
     </span>
   );
 }

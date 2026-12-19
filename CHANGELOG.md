@@ -15,6 +15,13 @@ unchanged since 2.8.0.
   docs/evidence/2026-12-18-live-demo-all-pages.log).
 - docs/SECURITY-EVIDENCE.md covers the deadline return, the keeper and
   subscription deadlines.
+- Demo: /listen offers the "return by" deadline like the other pages (off by
+  default). With a deadline the page sets the 24-block rate limit
+  (`DEADLINE_MIN_INTERVAL`) and 8 CKB more budget for the bigger cell, shows the
+  deadline and the countdown in the session status, and the meter waits out the
+  rate limit instead of sending a payment the lock would refuse. A minute plays
+  in less than the interval, so the page says that with a deadline each minute
+  plays and then waits for the next payment; off plays straight through as before.
 
 ### Fixed
 - Demo: /subscribe found an open subscription with a deadline only in the

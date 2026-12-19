@@ -97,6 +97,26 @@ test("/tokens offers a return-by deadline, off by default, with the rate limit i
   await expect(command).not.toContainText("--return-by");
 });
 
+test("/listen offers a return-by deadline, off by default, and says what the rate limit does to playback", async ({ page }) => {
+  await page.goto("/listen");
+  const returnBy = page.locator("dt", { hasText: "return by" }).locator("+ dd");
+  const command = page.locator(".cmdline", { hasText: "session open" });
+  // Off: the listening session opens as before: 168 CKB, no rate limit, no deadline.
+  await expect(returnBy.getByRole("button", { name: "off", exact: true })).toHaveCount(0);
+  await expect(command).toContainText("--budget 168CKB");
+  await expect(command).not.toContainText("--return-by");
+  await expect(page.getByText(/# 168 CKB into the session \(153 stay as the cell's own storage, 15 pay for 30 minutes\)/)).toBeVisible();
+  await returnBy.getByRole("button", { name: "1 h" }).click();
+  // The page sets DEADLINE_MIN_INTERVAL (24) itself, and grows the budget by the cell's 8 CKB.
+  await expect(command).toContainText("--budget 176CKB");
+  await expect(command).toContainText("--interval 24 --return-by 1h");
+  await expect(page.getByText(/# 176 CKB into the session \(161 stay as the cell's own storage, 15 pay for 30 minutes\)/)).toBeVisible();
+  await expect(page.getByText(/each minute plays, then playback waits for the next payment/)).toBeVisible();
+  await returnBy.getByRole("button", { name: "off" }).click();
+  await expect(command).not.toContainText("--return-by");
+  await expect(command).toContainText("--budget 168CKB");
+});
+
 // The pages poll the chain on their own every 10 s. A node that drops for a moment is not
 // an uncaught error: what was last shown stays, and the next poll after it picks up again.
 for (const path of ["/read", "/tokens", "/listen"]) {
