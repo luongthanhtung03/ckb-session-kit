@@ -3,7 +3,7 @@
 This project follows [semantic versioning](https://semver.org/). The session lock is
 deployed on CKB **testnet only**; there is no mainnet deployment yet.
 
-## Unreleased
+## 2.8.1 (2026-12-19)
 
 The session lock is unchanged since 2.8.0. One library fix (below, the first
 under Fixed); the rest is demo, docs, tests and scripts.
