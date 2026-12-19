@@ -311,6 +311,76 @@ describe.skipIf(!NEW_LOCK_CODE)("a subscription with a deadline, every path acce
     expect(await codes(s.cells, tx)).toEqual([0]);
   });
 
+  /**
+   * Review W12 finding 5: cells planted under the subscription's exact args
+   * before its opening. Each planted transaction spent the attacker's cell and
+   * left one under the lock; the subscription's own live cell is a charge's
+   * change, so the owner is found only from the opening, listed after them.
+   */
+  async function plantedBeforeOpening(seed: number, planted: number) {
+    const s = await setup(seed, D);
+    const attackerLock = (await new ccc.SignerCkbPrivateKey(s.client, h("a7")).getRecommendedAddressObj()).script;
+    const txs = new Map<ccc.Hex, ccc.Transaction>();
+    const listing: { txHash: ccc.Hex; blockNumber: bigint; txIndex: bigint; cells: { isInput: boolean; cellIndex: bigint }[] }[] = [];
+    for (let i = 0; i < planted; i++) {
+      const cell = s.cells.add({ lock: s.lock, capacity: 130n * CKB, age: 50n });
+      const from = s.cells.add({ lock: attackerLock, capacity: 200n * CKB });
+      txs.set(cell.outPoint.txHash, ccc.Transaction.from({ inputs: [{ previousOutput: from.outPoint }], outputs: [{ lock: s.lock, capacity: 130n * CKB }] }));
+      listing.push({ txHash: cell.outPoint.txHash, blockNumber: 1n, txIndex: BigInt(i), cells: [{ isInput: false, cellIndex: 0n }] });
+    }
+    const charged = s.cells.add({ lock: s.lock, capacity: 361n * CKB, age: 3n });
+    const funding = s.cells.add({ lock: s.subscriberLock, capacity: 1000n * CKB });
+    const opening = ccc.Transaction.from({ inputs: [{ previousOutput: funding.outPoint }], outputs: [{ lock: s.lock, capacity: 461n * CKB }] });
+    const charge = ccc.Transaction.from({
+      inputs: [{ previousOutput: { txHash: opening.hash(), index: 0 } }, { previousOutput: s.cells.add({ lock: s.chargerLock, capacity: 100n * CKB }).outPoint }],
+    });
+    txs.set(opening.hash(), opening);
+    txs.set(charged.outPoint.txHash, charge);
+    listing.push({ txHash: opening.hash(), blockNumber: 2n, txIndex: 0n, cells: [{ isInput: false, cellIndex: 0n }] });
+    listing.push({ txHash: charged.outPoint.txHash, blockNumber: 3n, txIndex: 0n, cells: [{ isInput: true, cellIndex: 0n }, { isInput: false, cellIndex: 0n }] });
+    const getTransaction = s.client.getTransaction.bind(s.client);
+    let listed = 0;
+    Object.assign(s.client, {
+      getTransaction: async (hash: ccc.HexLike) => {
+        const tx = txs.get(ccc.hexFrom(hash));
+        return tx ? { blockNumber: 1n, status: "committed", transaction: tx } : getTransaction(hash);
+      },
+      async *findTransactionsByLock(lock: ccc.ScriptLike, _f: unknown, _g: unknown, order: string) {
+        expect(ccc.Script.from(lock).eq(s.lock)).toBe(true);
+        expect(order).toBe("asc");
+        for (const t of listing) {
+          listed++;
+          yield t;
+        }
+      },
+    });
+    return { s, listedCount: () => listed };
+  }
+
+  it("cells planted under the exact args before the opening (5 transactions) do not hide the owner: the keeper returns it", async () => {
+    const { s } = await plantedBeforeOpening(9, 5);
+    const found = await findExpiredSessions(s.client, DEPLOYMENT);
+    expect(found.map((e) => e.lock.hash())).toEqual([s.lock.hash()]);
+    expect(found[0].ownerLock?.eq(s.subscriberLock)).toBe(true);
+    const r = await revokeExpired(s.client, DEPLOYMENT, { lock: found[0].lock, ownerLock: found[0].ownerLock! });
+    expect(r).toMatchObject({ cells: 6 });
+    const tx = s.sent[0];
+    expect(tx.outputs).toHaveLength(1);
+    expect(tx.outputs[0].lock.eq(s.subscriberLock)).toBe(true);
+    expect(await codes(s.cells, tx)).toEqual([0]);
+  });
+
+  it("the opening scan is bounded: 63 planted transactions are passed, 64 leave the owner unknown, and the listing stops there", async () => {
+    const near = await plantedBeforeOpening(10, 63);
+    expect((await findExpiredSessions(near.s.client, DEPLOYMENT, { limit: 100 }))[0].ownerLock?.eq(near.s.subscriberLock)).toBe(true);
+    expect(near.listedCount()).toBe(64);
+    const far = await plantedBeforeOpening(11, 64);
+    const found = await findExpiredSessions(far.s.client, DEPLOYMENT, { limit: 100 });
+    expect(found.map((e) => e.lock.hash())).toEqual([far.s.lock.hash()]);
+    expect(found[0].ownerLock).toBeUndefined();
+    expect(far.listedCount()).toBe(64);
+  });
+
   it("a token subscription after the deadline: the tokens and the CKB back in one token cell", async () => {
     const s = await setup(6, D, { token: true });
     s.cells.add({ lock: s.lock, capacity: 290n * CKB, type: s.token!, data: units(8n) });

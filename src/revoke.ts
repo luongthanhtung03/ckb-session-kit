@@ -465,18 +465,27 @@ async function expiredOf(client: ccc.Client, cells: ccc.Cell[], ownerLock: ccc.S
 }
 
 /**
- * The most of a lock's oldest transactions `ownerLockPreimage` reads when the
- * cells' own creating transactions do not name the owner: the opening is the
- * first, unless someone created cells under the lock before it.
+ * The most of a lock's oldest transactions `ownerLockPreimage` lists when the
+ * cells' own creating transactions do not name the owner. The opening is the
+ * first unless someone created cells under the exact args before it (review
+ * W12 finding 5): with only the 4 oldest read, 4 planted transactions hid the
+ * owner from keepers. The scan now stops at the first transaction that spent
+ * the owner's cells, so the usual case reads one; each planted transaction must
+ * leave a cell under the lock that only the owner can spend, so pushing the
+ * opening past this bound gives the owner 64 such cells.
  */
-const OPENING_SCAN = 4;
+const OPENING_SCAN = 64;
+/** Transactions per indexer request of that scan. */
+const OPENING_SCAN_PAGE = 16;
 
 /**
  * The lock whose hash is `hash`, found among the inputs of the transactions that
- * created `cells`, else of the oldest transactions under `lock` (at most
- * `OPENING_SCAN`): a cell a key spend or a charge made has only the key's or the
+ * created `cells`, else of the oldest transactions under `lock` that created a
+ * cell under it (at most `OPENING_SCAN` listed, oldest first, stopping at the
+ * first match): a cell a key spend or a charge made has only the key's or the
  * charger's input beside the lock's own, while the opening spent the owner's
- * cells. A subscription charged even once is found only that way.
+ * cells. A subscription charged even once is found only that way. Only a lock
+ * whose hash is `hash` is ever returned.
  */
 async function ownerLockPreimage(client: ccc.Client, lock: ccc.Script, cells: ccc.Cell[], hash: ccc.Hex): Promise<ccc.Script | undefined> {
   const among = async (txHash: ccc.Hex) => {
@@ -495,21 +504,30 @@ async function ownerLockPreimage(client: ccc.Client, lock: ccc.Script, cells: cc
     if (found) return found;
   }
   // A node that cannot list the lock's history leaves the owner unknown, as before.
-  const oldest: ccc.Hex[] = [];
+  let history: AsyncIterator<{ txHash: ccc.Hex; cells: { isInput: boolean }[] }>;
   try {
-    let read = 0;
-    for await (const t of client.findTransactionsByLock(lock, null, true, "asc", OPENING_SCAN)) {
-      if (++read > OPENING_SCAN) break;
-      if (t.cells.some((c) => !c.isInput)) oldest.push(t.txHash);
-    }
+    history = client.findTransactionsByLock(lock, null, true, "asc", OPENING_SCAN_PAGE)[Symbol.asyncIterator]();
   } catch {
     return undefined;
   }
-  for (const txHash of oldest) {
-    if (seen.has(txHash)) continue;
-    seen.add(txHash);
-    const found = await among(txHash);
-    if (found) return found;
+  try {
+    for (let read = 0; read < OPENING_SCAN; read++) {
+      let next: IteratorResult<{ txHash: ccc.Hex; cells: { isInput: boolean }[] }>;
+      try {
+        next = await history.next();
+      } catch {
+        return undefined;
+      }
+      if (next.done) return undefined;
+      const t = next.value;
+      if (!t.cells.some((c) => !c.isInput) || seen.has(t.txHash)) continue;
+      seen.add(t.txHash);
+      const found = await among(t.txHash);
+      if (found) return found;
+    }
+    return undefined;
+  } finally {
+    // Stop the listing: no further page is requested.
+    await history.return?.(undefined).catch(() => {});
   }
-  return undefined;
 }

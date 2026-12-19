@@ -5,8 +5,8 @@ deployed on CKB **testnet only**; there is no mainnet deployment yet.
 
 ## Unreleased
 
-Demo, docs, tests and scripts only: the library and the session lock are
-unchanged since 2.8.0.
+The session lock is unchanged since 2.8.0. One library fix (below, the first
+under Fixed); the rest is demo, docs, tests and scripts.
 
 ### Added
 - `npm run e2e:live-wallet`: opt-in checks that drive the session page, /read,
@@ -27,6 +27,17 @@ unchanged since 2.8.0.
   (docs/evidence/2026-12-19-live-demo-listen.log).
 
 ### Fixed
+- `findExpiredSessions` / `findExpiredSessionsPage`: a subscription charged at
+  least once is matched to its owner through its opening, the first transaction
+  under the lock that spent the owner's cells. Only the lock's 4 oldest
+  transactions were read, so 4 or more transactions that created cells under
+  the exact args before the opening left `ownerLock` unset, and keepers could
+  not return that subscription after its deadline (the owner could still
+  sweep; nothing could be sent elsewhere). The scan now reads the lock's
+  history oldest first, up to 64 transactions, and stops at the first that
+  spent the owner's cells, so the usual case reads one. Each planted
+  transaction leaves a cell that only the owner can spend. The owner lock is
+  still accepted only when its hash is the one in the args. No API change.
 - Demo: /subscribe found an open subscription with a deadline only in the
   browser that opened it (localStorage). It now reads the wallet's open
   subscriptions from the chain (one indexer prefix search on the
