@@ -501,6 +501,13 @@ Error codes are from `enum Error` in `main.rs`. Each test name is in
   with a 1 h return-by was found from the chain after localStorage was cleared,
   with the same deadline, then cancelled with everything back to the subscriber
   ([log](evidence/2026-12-18-live-demo-subscribe-discovery.log)).
+  On 19 Dec /listen, which pays by itself while a track plays: opened with a
+  1 h deadline (176 CKB budget, 24-block interval), play pressed at once; the
+  meter sent nothing until the interval had passed, then paid minute 1 in block
+  23,434,615, 28 blocks after the open in block 23,434,587; the server released
+  the minute, the countdown came back for minute 2, and the owner closed the
+  session (sweep and key cell committed in block 23,434,619)
+  ([log](evidence/2026-12-19-live-demo-listen.log)).
 - **CKB-VM and library tests** ([`test/subscription-deadline.test.ts`](../test/subscription-deadline.test.ts),
   every transaction the library builds run through the deployed binary): "a
   charge before the deadline: the price to payTo, the change under the same

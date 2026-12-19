@@ -10,7 +10,7 @@ unchanged since 2.8.0.
 
 ### Added
 - `npm run e2e:live-wallet`: opt-in checks that drive the session page, /read,
-  /tokens, /place and /subscribe on testnet with a test wallet, deadline and
+  /tokens, /place, /listen and /subscribe on testnet with a test wallet, deadline and
   countdown included (docs/evidence/2026-12-17-live-demo-deadline.log and
   docs/evidence/2026-12-18-live-demo-all-pages.log).
 - docs/SECURITY-EVIDENCE.md covers the deadline return, the keeper and
@@ -22,6 +22,9 @@ unchanged since 2.8.0.
   rate limit instead of sending a payment the lock would refuse. A minute plays
   in less than the interval, so the page says that with a deadline each minute
   plays and then waits for the next payment; off plays straight through as before.
+  Checked live on testnet with the test wallet: the meter held minute 1 until
+  the interval had passed, paid it, then waited again; the session was closed
+  (docs/evidence/2026-12-19-live-demo-listen.log).
 
 ### Fixed
 - Demo: /subscribe found an open subscription with a deadline only in the

@@ -1,0 +1,18 @@
+2026-12-19T03:55:29.807Z --- pay-per-minute: /listen
+2026-12-19T03:55:39.423Z   wallet ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqf3zkscv3acyhndwm4h4pujvfk266l5kwqy0z494 · 296268.65780098 CKB
+2026-12-19T03:55:46.971Z   open: 0x3eb1d25bbdcf6979e35ff22d388ab34914449910f4b75e9e22664d2b35ba4edc https://testnet.explorer.nervos.org/transaction/0x3eb1d25bbdcf6979e35ff22d388ab34914449910f4b75e9e22664d2b35ba4edc
+2026-12-19T03:56:13.384Z   status row "return by": 19 Dec 2026, 11:55 GMT+7
+2026-12-19T03:56:15.582Z   countdown after opening: "# next payment in 24 blocks (~4 min) · the session lock allows one spend per interval"; player: "… waiting for minute 1: the rate limit holds it, next payment in 24 blocks (~4 min)"; open cell from block 23434587, page tip 23434587
+2026-12-19T03:58:55.764Z   pay minute 1: 0xfb5c3743827ef77e12471c1bde7dc5069d569ee39adeaf621687e507060d1874 https://testnet.explorer.nervos.org/transaction/0xfb5c3743827ef77e12471c1bde7dc5069d569ee39adeaf621687e507060d1874
+2026-12-19T03:59:05.464Z   minute 1 paid in block 23434615, 28 blocks after the open (the lock needs 24)
+2026-12-19T03:59:12.253Z   player: "● playing"
+2026-12-19T03:59:12.323Z   countdown after the payment: "# next payment in 24 blocks (~4 min) · the session lock allows one spend per interval"
+2026-12-19T03:59:12.409Z   next payment: "in 30s · 0.5 CKB for minute 2 · rate limit: next payment in 24 blocks (~4 min)"
+2026-12-19T03:59:12.642Z   status row "return by": 19 Dec 2026, 11:55 GMT+7
+2026-12-19T03:59:14.809Z   close: sweep: 0x8bc0a383270652e072f6fb85b7c289c06c0c945592f15f39aa02b3a1cf29ba16 https://testnet.explorer.nervos.org/transaction/0x8bc0a383270652e072f6fb85b7c289c06c0c945592f15f39aa02b3a1cf29ba16
+2026-12-19T03:59:14.874Z   close: key cell: 0x6a8366e20db65214815d933582d1bf3aca0521c91255c4f3be0986657796a1e6 https://testnet.explorer.nervos.org/transaction/0x6a8366e20db65214815d933582d1bf3aca0521c91255c4f3be0986657796a1e6
+2026-12-19T03:59:16.830Z   committed 0x3eb1d25bbdcf6979e35ff22d388ab34914449910f4b75e9e22664d2b35ba4edc in block 23434587
+2026-12-19T03:59:17.496Z   committed 0xfb5c3743827ef77e12471c1bde7dc5069d569ee39adeaf621687e507060d1874 in block 23434615
+2026-12-19T03:59:31.700Z   committed 0x8bc0a383270652e072f6fb85b7c289c06c0c945592f15f39aa02b3a1cf29ba16 in block 23434619
+2026-12-19T03:59:32.010Z   committed 0x6a8366e20db65214815d933582d1bf3aca0521c91255c4f3be0986657796a1e6 in block 23434619
+2026-12-19T03:59:32.761Z   wallet now 296268.15733298 CKB · cost 0.500468 CKB (payments + fees)

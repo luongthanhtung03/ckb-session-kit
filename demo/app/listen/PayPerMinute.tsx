@@ -555,7 +555,7 @@ export default function PayPerMinute() {
                 # with a deadline the session cell holds {ckb(DEADLINE_CELL_EXTRA)} more (the budget grows to match),
                 and the lock needs {DEADLINE_MIN_INTERVAL.toString()} blocks (~3–4 min) between payments. A minute
                 plays in one, so the music no longer runs straight through: each minute plays, then playback waits
-                for the next payment, and the 60-minute session covers about 15 of the {TRACK_MINUTES} minutes. For
+                for the next payment, and the 60-minute session covers roughly 15–20 of the {TRACK_MINUTES} minutes. For
                 uninterrupted listening, leave it off. The key cell (fees) still comes back only when you close.
               </p>
             )}

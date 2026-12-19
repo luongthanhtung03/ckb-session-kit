@@ -376,3 +376,66 @@ test("/tokens: return by 1 h, pay once, countdown holds the button, close", asyn
   evidence(`  wallet holds ${left} demo tokens (2 paid), in a cell whose CKB is counted in the balance above`);
   expect(left).toBe((held < 2n ? held + 20n : held) - 2n);
 });
+
+test("/listen: return by 1 h, play, the meter waits out the countdown, pays a minute, close", async ({ page, wallet, sent }) => {
+  const before = await start(page, wallet, "/listen", "pay-per-minute", "close session", sent);
+  // Minutes an earlier run paid for stay playable in this profile: forget them, so the meter pays.
+  await page.evaluate(() => localStorage.removeItem("ckb-session-kit:listen:paid"));
+  await page.reload();
+  await connect(page, wallet);
+
+  await row(page, "return by").getByRole("button", { name: "1 h" }).click();
+  const command = page.locator(".cmdline", { hasText: "session open" });
+  await expect(command).toContainText("--budget 176CKB");
+  await expect(command).toContainText("--interval 24 --return-by 1h");
+  await page.getByRole("button", { name: "open session (1 signature) ⏎" }).click();
+  const opened = tx("open", await logged(page, "listening session opened"));
+  await confirmed(page, opened);
+
+  const status = page.locator("section", { has: page.getByRole("heading", { name: "## session" }) });
+  await expectDeadlineRow(status);
+  await expect(row(status, "spendable").locator(".ok")).toHaveText("15 CKB");
+
+  // Play: the player wants minute 1, but the fresh session cells are younger than the
+  // interval, so the meter sends nothing and the status says why.
+  const player = page.locator("section", { has: page.getByRole("heading", { name: "## player" }) });
+  await player.getByRole("button", { name: "play ⏎" }).click();
+  const playerStatus = row(player, "status");
+  await expect(playerStatus).toContainText(/waiting for minute 1: the rate limit holds it, next payment in \d+ blocks? \(~\d+ min\)/);
+  const hint = status.getByText(/# next payment in \d+ blocks? \(~\d+ min\) · the session lock allows one spend per interval/);
+  await expect(hint).toBeVisible();
+  const { text, tip } = await hint.evaluate((h) => ({
+    text: (h as HTMLElement).innerText,
+    tip: Number(/testnet #([\d,]+)/.exec(document.body.innerText)![1].replaceAll(",", "")),
+  }));
+  const bornOpen = (await client.getTransaction(opened!))?.blockNumber;
+  evidence(`  countdown after opening: "${text.trim()}"; player: "${(await playerStatus.innerText()).trim()}"; open cell from block ${bornOpen}, page tip ${tip}`);
+  expect(Number(/in (\d+) block/.exec(text)![1])).toBe(Number(bornOpen) + 24 - tip);
+  expect(sent, "nothing sent while the rate limit holds").toEqual([opened]);
+
+  // Once the interval has passed, the meter pays minute 1 by itself.
+  const paid = tx("pay minute 1", await logged(page, /paid 0\.5 CKB for minute 1 of/, 10 * 60_000));
+  const committed = await client.waitTransaction(paid!, 0, 5 * 60_000);
+  evidence(`  minute 1 paid in block ${committed?.blockNumber}, ${Number(committed!.blockNumber!) - Number(bornOpen)} blocks after the open (the lock needs 24)`);
+  expect(Number(committed!.blockNumber!) - Number(bornOpen)).toBeGreaterThanOrEqual(24);
+  await logged(page, /server checked the payment on-chain and released minute 1 of/, 5 * 60_000);
+  await expect(playerStatus).toContainText("● playing", { timeout: 60_000 });
+  evidence(`  player: "${(await playerStatus.innerText()).trim()}"`);
+
+  // The payment's change is a new, young cell: the countdown is back, and minute 2 waits for it.
+  await expect(hint).toBeVisible({ timeout: 5 * 60_000 });
+  evidence(`  countdown after the payment: "${(await hint.innerText()).trim()}"`);
+  await expect(row(page, "next payment")).toContainText(/rate limit: next payment in \d+ blocks?/, { timeout: 60_000 });
+  evidence(`  next payment: "${(await row(page, "next payment").innerText()).trim()}"`);
+  await expect(row(status, "spendable").locator(".ok")).toHaveText("14.5 CKB", { timeout: 60_000 });
+  await player.getByRole("button", { name: "pause" }).click();
+  expect(sent, "one payment only").toEqual([opened, paid]);
+  await expectDeadlineRow(status);
+
+  await page.getByRole("button", { name: "close session" }).click();
+  tx("close: sweep", await logged(page, "unspent balance swept back to you", 5 * 60_000));
+  tx("close: key cell", await logged(page, "key cell returned to you", 5 * 60_000));
+  await expect(page.getByRole("heading", { name: "## open listening session" })).toBeVisible();
+  await noDenials(page);
+  await finish(wallet, before, sent);
+});
